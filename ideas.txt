@@ -1,21 +1,23 @@
 KẾ HOẠCH KỸ THUẬT: TRỢ LÝ VẬN HÀNH & BÁN HÀNG AGENTIC AI
 
 1. KIẾN TRÚC HỆ THỐNG VÀ TECH STACK
-- Giao diện (Frontend/UI): HTML, JAVASCRIPTS, CSS
-- Lõi AI (Agent Core): Gemini API
-- Cơ sở dữ liệu (DB): Google Sheets (Mock DB)
-- Mô hình dự đoán: Scikit-learn
-- Triển khai (Deployment): AWS (Giveaway của chương trình)
+- Giao diện (Frontend/UI): HTML, CSS, JavaScript (Giao diện Chat B2C & Dashboard B2B).
+- Lớp xử lý trung gian (Backend): Python (FastAPI hoặc Flask) - Bắt buộc để bảo mật API Key của AI và Database.
+- Lõi AI (Agent Core): Gemini API (Sử dụng Function Calling/Tools).
+- Cơ sở dữ liệu (DB): Google Sheets API (Mock DB) kết nối qua thư viện gspread.
+- Mô hình dự đoán: Scikit-learn (Huấn luyện mô hình phân loại chống lừa đảo).
+- Triển khai (Deployment): AWS (EC2 để chạy Backend, S3 để host Frontend - Tận dụng giveaway của chương trình).
 
 2. THIẾT KẾ TÍNH NĂNG CỐT LÕI
 A. Giao diện Khách hàng (B2C - Khung Chatbot)
-- Tư vấn: giải đáp thắc mắc cho khách hàng
-- PR: gửi tin nhắn cho những khách hàng đã mua (voucher, sản phẩm mới, sale,...)
-- Truy vấn tồn kho thực tế: AI gọi hàm kiểm tra vào Google Sheets để báo cáo số lượng thực, tự động gợi ý sản phẩm thay thế nếu hết hàng.
+- Tư vấn: Trò chuyện tự nhiên, giải đáp thắc mắc về sản phẩm cho khách hàng.
+- PR & Re-marketing: Gửi thông báo/tin nhắn cho khách hàng cũ (mã giảm giá, sản phẩm mới, sale...) thông qua trigger từ phía người bán.
+- Truy vấn tồn kho thực tế: AI tự động gọi hàm (Function Calling) kiểm tra vào Google Sheets để báo cáo số lượng thực, gợi ý sản phẩm thay thế nếu hết hàng.
 - Tạo đơn hàng tự động: Gọi hàm ghi nhận thông tin khách hàng và sản phẩm xuống Sheets ở trạng thái chờ (Pending).
-- Tích hợp thanh toán MoMo: Trợ lý sinh QR Code hoặc link chuyển tiền, yêu cầu khách hoàn tất thanh toán.
+- Tích hợp thanh toán MoMo: Trợ lý sinh mã VietQR động chứa sẵn số tiền và mã đơn hàng, yêu cầu khách quét để hoàn tất thanh toán.
 
 B. Dashboard Vận hành (B2B - Không gian làm việc của Người bán)
 - Theo dõi đơn hàng: Bảng điều khiển tự động tải lại dữ liệu, trừ lùi tồn kho ngay khi AI chốt đơn thành công với khách.
-- Chống lừa đảo & Bom hàng: Phân tích lịch sử khách hàng bằng Machine Learning và gán nhãn rủi ro (Risk Score: Xanh/Vàng/Đỏ) cho từng đơn mới. Cảnh báo để người bán kiểm tra chéo các đơn màu Đỏ.
+- Chống lừa đảo & Bom hàng: Phân tích dữ liệu người dùng bằng Machine Learning (Scikit-learn) và gán nhãn rủi ro (Risk Score: Xanh/Vàng/Đỏ) cho từng đơn hàng mới. Đưa ra cảnh báo để người bán từ chối hoặc gọi xác nhận các đơn màu Đỏ.
 - Đối soát tài chính: Tổng hợp tự động số tiền chờ xử lý, số tiền đã khớp lệnh qua cổng thanh toán và báo cáo các giao dịch có dấu hiệu lệch số.
+
