@@ -21,3 +21,46 @@ B. Dashboard Vận hành (B2B - Không gian làm việc của Người bán)
 - Chống lừa đảo & Bom hàng: Phân tích dữ liệu người dùng bằng Machine Learning (Scikit-learn) và gán nhãn rủi ro (Risk Score: Xanh/Vàng/Đỏ) cho từng đơn hàng mới. Đưa ra cảnh báo để người bán từ chối hoặc gọi xác nhận các đơn màu Đỏ.
 - Đối soát tài chính: Tổng hợp tự động số tiền chờ xử lý, số tiền đã khớp lệnh qua cổng thanh toán và báo cáo các giao dịch có dấu hiệu lệch số.
 
+3. Codebase Structure
+MOMO/
+├── src/                      # Backend FastAPI (Deploy lên AWS EC2)
+│   ├── main.py               # Khởi tạo FastAPI, CORS, gắn routers
+│   ├── config.py             # Load .env (GEMINI_API_KEY, SHEET_ID, đường dẫn creds)
+│   ├── schemas.py            # Pydantic models (API Contract thống nhất giữa Thái & Sơn)
+│   ├── db/
+│   │   └── sheets.py         # Kết nối gspread, in-memory cache Products, batch_update
+│   ├── services/
+│   │   ├── ai_agent.py       # Gemini API + Function Calling (Sơn có thể góp prompt/tools)
+│   │   ├── risk_model.py     # Hàm extract features + load fraud_model.pkl chấm Green/Yellow/Red
+│   │   └── vietqr.py         # Sinh URL/payload mã VietQR MoMo
+│   └── routers/
+│       ├── chat.py           # Endpoint cho Chatbot B2C gọi
+│       ├── orders.py         # Tạo đơn, cập nhật trạng thái, duyệt/từ chối đơn Đỏ
+│       └── dashboard.py      # Thống kê doanh thu, đối soát lệch số, trigger PR/Re-marketing
+│
+├── frontend/                 # Static HTML/CSS/JS (Deploy lên AWS S3)
+│   ├── customer/             # Giao diện Chat B2C (Sơn làm)
+│   │   ├── index.html
+│   │   ├── style.css
+│   │   └── app.js
+│   └── dashboard/            # Giao diện Dashboard B2B (Thái làm)
+│       ├── index.html
+│       ├── style.css
+│       └── dashboard.js
+│
+├── scripts/                  # Tool chạy offline qua CLI (KHÔNG để trong src/)
+│   ├── seed_data.py          # Sinh/reset data Google Sheets + xuất data/train_fraud.csv
+│   └── train_model.py        # Train Scikit-learn -> xuất models/fraud_model.pkl
+│
+├── data/
+│   └── train_fraud.csv       # Dataset offline train ML
+├── models/
+│   └── fraud_model.pkl       # Model đã train để Backend load sẵn khi chạy
+│
+├── requirements.txt
+├── .env                      # Biến môi trường (đã ignore)
+├── credentials.json          # Google Service Account key (KHÔNG commit lên Git)
+├── .gitignore
+├── context.md
+├── ideas.txt
+└── TODO.md
