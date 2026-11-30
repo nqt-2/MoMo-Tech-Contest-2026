@@ -1,0 +1,56 @@
+from pydantic import BaseModel, Field
+from typing import Literal
+
+class OrderItems(BaseModel):
+    product_id: str
+    product_name: str
+    qty: int = Field(ge = 0)
+    price: int = Field(ge = 0)
+
+class OrderCreate(BaseModel):
+    customer_phone: str
+    customer_name: str
+    delivery_city: str
+    delivery_address: str
+    payment_method: Literal["MoMo", "COD"]
+    items: list[OrderItems]
+
+class PaymentUpdate(BaseModel):
+    paid_amount: int
+
+class StatusUpdate(BaseModel):
+    order_status: Literal["Confirmed", "Completed", "Cancelled"]
+
+
+# --- Schemas cho Chatbot B2C, VietQR & PR
+
+class ChatRequest(BaseModel):
+    session_id: str = Field(..., min_length=1, description="Mã phiên hội thoại của khách")
+    message: str = Field(..., min_length=1, description="Nội dung tin nhắn của khách")
+    customer_phone: str | None = Field(
+        default=None, description="SĐT khách (nếu đã chọn/nhập sẵn trên giao diện)"
+    )
+
+class ChatResponse(BaseModel): 
+    session_id: str
+    reply: str
+    vietqr: VietQRData | None = None #Chỉ có dữ liệu khi vừa chốt đơn MoMo, còn lại sẽ là None
+    order_summary: dict | None = None #Tóm tắt đơn hàng vừa tạo (nếu có)
+
+class VietQRData(BaseModel):
+    order_id: str
+    amount: int = Field(gt=0)  # Bắt buộc số tiền > 0
+    qr_url: str
+    bank_id: str
+    account_no: str
+    account_name: str
+    add_info: str
+
+    
+class PromoMessage(BaseModel):
+    message: str
+    title: str
+    content: str
+    discount_code: str | None = None
+    target_phone: str | None = None
+    created_at: str
