@@ -16,7 +16,7 @@ class OrderCreate(BaseModel):
     items: list[OrderItem]
 
 class PaymentUpdate(BaseModel):
-    paid_amount: int = Field(gt = 0)
+    paid_amount: int = Field(ge = 0)
 
 class StatusUpdate(BaseModel):
     order_status: Literal["Confirmed", "Completed", "Cancelled"]
