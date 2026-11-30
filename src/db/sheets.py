@@ -2,12 +2,9 @@ import gspread
 import os
 from pathlib import Path
 from dotenv import load_dotenv
-
+from src.config import SHEET_ID, CREDS_PATH
 load_dotenv()
 
-ROOT_DIR = Path(__file__).resolve().parent.parent.parent
-SHEET_ID = os.getenv("GOOGLE_SHEET_ID")
-CREDS_PATH = Path(os.getenv("GOOGLE_CREDS_PATH"))
 
 gc = gspread.service_account(filename=str(CREDS_PATH))
 sh = gc.open_by_key(SHEET_ID)

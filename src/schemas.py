@@ -2,7 +2,7 @@ from pydantic import BaseModel, Field
 from typing import Literal
 
 class OrderItem(BaseModel):
-    product_id: str = Field(pattern = r"^PO\d{3}")
+    product_id: str = Field(pattern = r"^P\d{3}")
     product_name: str = Field(min_length = 1)
     qty: int = Field(gt = 0)
     price: int = Field(ge = 0)
