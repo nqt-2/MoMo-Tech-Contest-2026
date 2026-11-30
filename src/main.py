@@ -1,6 +1,6 @@
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from src.db.sheets import *
+from src.db.sheets import get_all_products,find_customer
 
 app = FastAPI()
 
@@ -25,4 +25,8 @@ def get_products() -> list[dict]:
 
 @app.get("/customers/{phone_number}")
 def get_customer_by_phone(phone_number: str) -> dict:
-    return find_customer(phone_number)
+    target = find_customer(phone_number)
+    if target:
+        return target
+    else:
+        raise HTTPException(status_code=404, detail="Phone Number Not Found")
