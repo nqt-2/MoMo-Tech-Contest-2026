@@ -1,5 +1,5 @@
 import gspread
-import os
+from itertools import zip_longest
 from pathlib import Path
 from dotenv import load_dotenv
 from src.config import SHEET_ID, CREDS_PATH
@@ -17,11 +17,15 @@ def get_all_products() ->list[dict]:
     return products
 
 def get_all_orders() -> list[dict]:
-    orders = sh.worksheet("Orders").get_all_records(numericise_ignore= [3])
+    orders = ws_orders.get_all_records(numericise_ignore= [3])
     return orders
 
-def find_customer(phone_number : str) -> str:
+def find_customer(phone_number : str) -> dict:
     cell = ws_customers.find(phone_number)
-    person = ws_customers.cell(cell.row,cell.col+1)
-    return person.value
-
+    if cell: 
+        headers = ws_customers.row_values(1)
+        row_data = ws_customers.row_values(cell.row)
+        row_dict = dict(zip_longest(headers, row_data, fillvalue = "NaN"))
+    else:
+        raise ValueError("Khong tim thay so dien thoai")
+    return row_dict

@@ -1,6 +1,6 @@
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from src.db.sheets import get_all_products
+from src.db.sheets import *
 
 app = FastAPI()
 
@@ -21,6 +21,8 @@ def get_root() -> dict:
 
 @app.get("/products")
 def get_products() -> list[dict]:
-    products = get_all_products()
-    return products
+    return get_all_products() 
 
+@app.get("/customers/{phone_number}")
+def get_customer_by_phone(phone_number: str) -> dict:
+    return find_customer(phone_number)
