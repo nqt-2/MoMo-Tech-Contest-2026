@@ -4,6 +4,7 @@ import uvicorn
 import gspread
 from pathlib import Path
 import os
+from src.routers import chat
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 SHEET_ID = os.getenv("GOOGLE_SHEET_ID", "1y8Q9ItvLavCFTJ2LsyGs6DqZ1d4Q-oo-Hy1Lr5a1-aM")
@@ -15,7 +16,7 @@ app.add_middleware(CORSMiddleware,
                    allow_origins= ["*"],
                    allow_methods= ["*"],
                    allow_headers = ["*"])
-
+app.include_router(chat.router)
 
 @app.get("/health")
 def check_health() -> dict:
