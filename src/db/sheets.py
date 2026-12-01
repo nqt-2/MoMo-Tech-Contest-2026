@@ -1,4 +1,5 @@
 from functools import lru_cache
+import json
 import gspread
 from src.config import SHEET_ID, CREDS_PATH
 
@@ -33,7 +34,11 @@ def get_all_products() -> list[dict]:
 
 def get_all_orders() -> list[dict]:
     _, ws_orders, _ = _worksheets()
-    return ws_orders.get_all_records(numericise_ignore=[3])
+    orders = ws_orders.get_all_records(numericise_ignore=[3])
+    for order in orders:
+        raw_items = str(order.pop("items_json", "")).strip()
+        order["items"] = json.loads(raw_items) if raw_items else []
+    return orders
 
 
 def get_all_customers() -> list[dict]:
