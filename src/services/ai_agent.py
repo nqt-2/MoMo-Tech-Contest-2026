@@ -1,19 +1,16 @@
-from copy import deepcopy
-from datetime import datetime
 from typing import Any
 
+from fastapi import HTTPException
 from google import genai
 from google.genai import types
-from pydantic import BaseModel
+import gspread
+from pydantic import BaseModel, ValidationError
 
 from src.config import GEMINI_API_KEY, GEMINI_MODEL
-from src.db.sheets import PRODUCTS as DEFAULT_PRODUCTS
-from src.schemas import ChatResponse, VietQRData
+from src.db.sheets import get_all_products
+from src.routers.orders import create_order
+from src.schemas import ChatResponse, OrderCreate, VietQRData
 from src.services.vietqr import generate_vietqr
-
-# --- 1. Kho hàng & Đơn hàng tạm trong RAM (giúp Dev A test độc lập 100%) ---
-MOCK_PRODUCTS: list[dict[str, Any]] = deepcopy(DEFAULT_PRODUCTS)
-MOCK_ORDERS: list[dict[str, Any]] = []
 
 # Lưu phiên hội thoại Gemini theo session_id và dữ liệu VietQR/Order sinh ra ở lượt chat hiện tại
 SESSIONS: dict[str, Any] = {}
@@ -68,23 +65,28 @@ def _build_tools(session_id: str):
         Truyền `keyword` (tên sản phẩm, mã như P001, hoặc phân loại như Áo/Quần/Váy/Phụ kiện)
         hoặc để rỗng `""` để lấy toàn bộ danh sách sản phẩm.
         """
+        try:
+            products = get_all_products()
+        except (gspread.exceptions.GSpreadException, OSError) as exc:
+            return {"error": f"Không thể đọc dữ liệu kho hàng từ Google Sheets: {exc}"}
+
         kw = keyword.strip().lower()
         if not kw:
-            matched = MOCK_PRODUCTS
+            matched = products
         else:
             matched = [
                 p
-                for p in MOCK_PRODUCTS
-                if kw in p["product_id"].lower()
-                or kw in p["product_name"].lower()
-                or kw in p["category"].lower()
-                or kw in p["description"].lower()
+                for p in products
+                if kw in str(p["product_id"]).lower()
+                or kw in str(p["product_name"]).lower()
+                or kw in str(p["category"]).lower()
+                or kw in str(p["description"]).lower()
             ]
             # Nếu tìm từ khóa quá hẹp không khớp, trả về toàn bộ danh sách để AI vẫn thấy hàng gợi ý
             if not matched:
                 return {
                     "note": f"Không tìm thấy từ khóa '{keyword}', dưới đây là toàn bộ sản phẩm của shop.",
-                    "products": MOCK_PRODUCTS,
+                    "products": products,
                 }
 
         return {"total_found": len(matched), "products": matched}
@@ -102,78 +104,47 @@ def _build_tools(session_id: str):
         `payment_method` bắt buộc là "MoMo" hoặc "COD".
         `items` là danh sách sản phẩm gồm `product_id` (VD: "P001") và `qty` (số lượng > 0).
         """
-        method = "MoMo" if payment_method.strip().lower() == "momo" else "COD"
-        if not items:
-            return {"success": False, "error": "Giỏ hàng trống, cần ít nhất 1 sản phẩm."}
+        raw_method = payment_method.strip()
+        normalized_method = (
+            "MoMo"
+            if raw_method.lower() == "momo"
+            else "COD"
+            if raw_method.lower() == "cod"
+            else raw_method
+        )
+        raw_items = [
+            {
+                "product_id": str(
+                    i.product_id if hasattr(i, "product_id") else i.get("product_id", "")
+                ).strip().upper(),
+                "qty": i.qty if hasattr(i, "qty") else i.get("qty", 0),
+            }
+            for i in (items or [])
+        ]
 
-        order_items_detail = []
-        total_amount = 0
-        total_qty = 0
-
-        # Kiểm tra mã sản phẩm, tồn kho và TỰ TÍNH TIỀN bằng Python (chống AI nhẩm sai)
-        for raw_item in items:
-            pid = (
-                raw_item.product_id
-                if hasattr(raw_item, "product_id")
-                else raw_item["product_id"]
-            ).strip().upper()
-            qty = int(raw_item.qty if hasattr(raw_item, "qty") else raw_item["qty"])
-
-            product = next((p for p in MOCK_PRODUCTS if p["product_id"] == pid), None)
-            if not product:
-                return {"success": False, "error": f"Không tồn tại mã sản phẩm {pid}."}
-            if qty <= 0:
-                return {"success": False, "error": f"Số lượng sản phẩm {pid} phải lớn hơn 0."}
-            if product["stock_quantity"] < qty:
-                return {
-                    "success": False,
-                    "error": (
-                        f"Sản phẩm {product['product_name']} ({pid}) hiện chỉ còn "
-                        f"{product['stock_quantity']} cái, không đủ số lượng {qty} cái."
-                    ),
-                }
-
-            order_items_detail.append(
-                {
-                    "product_id": pid,
-                    "product_name": product["product_name"],
-                    "qty": qty,
-                    "price": product["price"],
-                }
+        try:
+            order_req = OrderCreate(
+                customer_phone=customer_phone.strip(),
+                customer_name=customer_name.strip(),
+                delivery_city=delivery_city.strip(),
+                delivery_address=delivery_address.strip(),
+                payment_method=normalized_method,
+                items=raw_items,
             )
-            total_amount += product["price"] * qty
-            total_qty += qty
+        except ValidationError as exc:
+            return {"success": False, "error": f"Dữ liệu đơn hàng không hợp lệ: {exc}"}
 
-        # Trừ tồn kho thực tế trong RAM
-        for item in order_items_detail:
-            for p in MOCK_PRODUCTS:
-                if p["product_id"] == item["product_id"]:
-                    p["stock_quantity"] -= item["qty"]
+        try:
+            order_summary = create_order(order_req)
+        except HTTPException as exc:
+            return {"success": False, "error": str(exc.detail)}
 
-        # Tạo mã đơn hàng theo chuẩn ORD_YYYYMMDD_NNN trong context.md
-        now = datetime.now()
-        order_id = f"ORD_{now.strftime('%Y%m%d')}_{len(MOCK_ORDERS) + 1:03d}"
-
-        order_summary = {
-            "order_id": order_id,
-            "timestamp": now.strftime("%Y-%m-%d %H:%M:%S"),
-            "customer_phone": customer_phone.strip(),
-            "customer_name": customer_name.strip(),
-            "delivery_city": delivery_city.strip(),
-            "delivery_address": delivery_address.strip(),
-            "payment_method": method,
-            "payment_status": "Pending",
-            "order_status": "Pending",
-            "total_quantity": total_qty,
-            "total_amount": total_amount,
-            "items": order_items_detail,
-        }
-        MOCK_ORDERS.append(order_summary)
-
-        # Nếu khách chọn MoMo -> sinh mã VietQR động và cất vào SESSION_ARTIFACTS
         vietqr_data: VietQRData | None = None
-        if method == "MoMo":
-            vietqr_data = generate_vietqr(order_id=order_id, amount=total_amount)
+        if order_req.payment_method == "MoMo":
+            vietqr_data = generate_vietqr(
+                order_id=order_summary["order_id"],
+                amount=order_summary["total_amount"],
+            )
 
         SESSION_ARTIFACTS[session_id] = {
             "order_summary": order_summary,
@@ -182,9 +153,9 @@ def _build_tools(session_id: str):
 
         return {
             "success": True,
-            "order_id": order_id,
-            "total_amount": total_amount,
-            "payment_method": method,
+            "order_id": order_summary["order_id"],
+            "total_amount": order_summary["total_amount"],
+            "payment_method": order_summary["payment_method"],
             "has_vietqr": vietqr_data is not None,
             "message": "Đã tạo đơn hàng thành công!",
         }

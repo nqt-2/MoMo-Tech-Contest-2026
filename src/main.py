@@ -1,36 +1,47 @@
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-import uvicorn
-import gspread
-from pathlib import Path
-import os
-from src.routers import chat
+from src.db.sheets import (
+    find_customer,
+    get_all_customers,
+    get_all_products,
+)
+from src.routers import chat, orders
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
-SHEET_ID = os.getenv("GOOGLE_SHEET_ID", "1y8Q9ItvLavCFTJ2LsyGs6DqZ1d4Q-oo-Hy1Lr5a1-aM")
-CREDS_PATH = Path(os.getenv("GOOGLE_CREDS_PATH", ROOT_DIR / "credentials.json"))
+app = FastAPI(title="MoMo Agentic AI Backend")
 
-app = FastAPI()
-
-app.add_middleware(CORSMiddleware,
-                   allow_origins= ["*"],
-                   allow_methods= ["*"],
-                   allow_headers = ["*"])
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+app.include_router(orders.router)
 app.include_router(chat.router)
+
 
 @app.get("/health")
 def check_health() -> dict:
     return {"status": "ok"}
 
+
 @app.get("/")
 def get_root() -> dict:
-    return {"msg":"Hello Son"}
+    return {"msg": "Hello Son"}
 
 
 @app.get("/products")
 def get_products() -> list[dict]:
-    gc = gspread.service_account(filename=str(CREDS_PATH))
-    sh = gc.open_by_key(SHEET_ID)
-    products = sh.worksheet("Products").get_all_records()
-    return products
+    return get_all_products()
 
+
+@app.get("/customers")
+def get_customers() -> list[dict]:
+    return get_all_customers()
+
+
+@app.get("/customers/{phone_number}")
+def get_customer_by_phone(phone_number: str) -> dict:
+    target = find_customer(phone_number)
+    if not target:
+        raise HTTPException(status_code=404, detail="Phone Number Not Found")
+    return target
