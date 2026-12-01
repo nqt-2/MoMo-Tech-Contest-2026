@@ -8,7 +8,7 @@ load_dotenv(ROOT_DIR / ".env")
 
 # --- Gemini AI ---
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
 
 # --- VietQR (img.vietqr.io) ---
 VIETQR_BANK_ID = os.getenv("VIETQR_BANK_ID", "MB").strip()

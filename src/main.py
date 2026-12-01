@@ -14,16 +14,17 @@ from src.db.sheets import (
     update_product_stocks,
 )
 from src.schemas import OrderCreate
+from pathlib import Path
+import os
+from src.routers import chat
 
 app = FastAPI(title="MoMo Agentic AI Backend")
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
+app.add_middleware(CORSMiddleware,
+                   allow_origins= ["*"],
+                   allow_methods= ["*"],
+                   allow_headers = ["*"])
+app.include_router(chat.router)
 
 @app.get("/health")
 def check_health() -> dict:
