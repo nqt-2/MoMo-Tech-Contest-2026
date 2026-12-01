@@ -27,12 +27,6 @@ class ChatRequest(BaseModel):
         default=None, description="SĐT khách (nếu đã chọn/nhập sẵn trên giao diện)"
     )
 
-class ChatResponse(BaseModel): 
-    session_id: str
-    reply: str
-    vietqr: VietQRData | None = None #Chỉ có dữ liệu khi vừa chốt đơn MoMo, còn lại sẽ là None
-    order_summary: dict | None = None #Tóm tắt đơn hàng vừa tạo (nếu có)
-
 class VietQRData(BaseModel):
     order_id: str
     amount: int = Field(gt=0)  # Bắt buộc số tiền > 0
@@ -42,7 +36,12 @@ class VietQRData(BaseModel):
     account_name: str
     add_info: str
 
-    
+class ChatResponse(BaseModel): 
+    session_id: str
+    reply: str
+    vietqr: VietQRData | None = None #Chỉ có dữ liệu khi vừa chốt đơn MoMo, còn lại sẽ là None
+    order_summary: dict | None = None #Tóm tắt đơn hàng vừa tạo (nếu có)
+
 class PromoMessage(BaseModel):
     message: str
     title: str
