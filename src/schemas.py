@@ -43,7 +43,7 @@ class ChatResponse(BaseModel):
     order_summary: dict | None = None #Tóm tắt đơn hàng vừa tạo (nếu có)
 
 class PromoMessage(BaseModel):
-    message: str
+    promo_id: str
     title: str
     content: str
     discount_code: str | None = None
