@@ -4,7 +4,7 @@ from dotenv import load_dotenv
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 
-load_dotenv(ROOT_DIR / ".env")
+load_dotenv(ROOT_DIR / ".env", override=True)
 
 # --- Gemini AI ---
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()

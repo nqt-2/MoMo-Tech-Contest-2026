@@ -2,10 +2,9 @@ from datetime import datetime
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+from src.db.sheets import get_all_orders, get_all_products
 from src.schemas import ChatRequest, ChatResponse, PromoMessage
 from src.services.ai_agent import (
-    MOCK_ORDERS,
-    MOCK_PRODUCTS,
     chat_with_agent,
     reset_session,
 )
@@ -47,8 +46,8 @@ def post_reset_chat(session_id: str) -> dict:
 
 @router.get("/chat/mock-state")
 def get_mock_state() -> dict:
-    """API tiện ích để kiểm tra tồn kho đã trừ chưa và xem các đơn hàng vừa tạo trong RAM."""
-    return {"products": MOCK_PRODUCTS, "orders": MOCK_ORDERS}
+    """API tiện ích để kiểm tra tồn kho và các đơn hàng hiện tại trên Google Sheets."""
+    return {"products": get_all_products(), "orders": get_all_orders()}
 
 
 @router.post("/promotions/broadcast", response_model=PromoMessage)
