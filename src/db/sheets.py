@@ -1,28 +1,79 @@
+from functools import lru_cache
 import gspread
 from src.config import SHEET_ID, CREDS_PATH
 
-gc = gspread.service_account(filename=str(CREDS_PATH))
-sh = gc.open_by_key(SHEET_ID)
-ws_products = sh.worksheet("Products")
-ws_orders = sh.worksheet("Orders")
-ws_customers = sh.worksheet("Customers")
+ORDER_COLUMNS = [
+    "order_id",
+    "timestamp",
+    "customer_phone",
+    "items_json",
+    "delivery_city",
+    "delivery_address",
+    "total_quantity",
+    "total_amount",
+    "paid_amount",
+    "payment_method",
+    "payment_status",
+    "order_status",
+    "risk_score",
+]
 
-def get_all_products() ->list[dict]:
-    products = ws_products.get_all_records()
-    return products
+
+@lru_cache(maxsize=1)
+def _worksheets():
+    gc = gspread.service_account(filename=str(CREDS_PATH))
+    sh = gc.open_by_key(SHEET_ID)
+    return sh.worksheet("Products"), sh.worksheet("Orders"), sh.worksheet("Customers")
+
+
+def get_all_products() -> list[dict]:
+    ws_products, _, _ = _worksheets()
+    return ws_products.get_all_records()
+
 
 def get_all_orders() -> list[dict]:
-    orders = ws_orders.get_all_records(numericise_ignore = [3])
-    return orders
+    _, ws_orders, _ = _worksheets()
+    return ws_orders.get_all_records(numericise_ignore=[3])
+
 
 def get_all_customers() -> list[dict]:
-    customers = ws_customers.get_all_records(numericise_ignore=[1])
-    return customers
+    _, _, ws_customers = _worksheets()
+    return ws_customers.get_all_records(numericise_ignore=[1])
 
-def find_customer(phone_number : str) -> dict | None:
-    customers = get_all_customers()
-    for i in customers:
-        if(i["customer_phone"] == phone_number):
-            return i
-    else:
-        return None
+
+def find_customer(phone_number: str) -> dict | None:
+    for customer in get_all_customers():
+        if customer["customer_phone"] == phone_number:
+            return customer
+    return None
+
+
+def next_order_id(date_str: str) -> str:
+    _, ws_orders, _ = _worksheets()
+    prefix = f"ORD_{date_str}_"
+    max_seq = 0
+    for oid in ws_orders.col_values(1)[1:]:
+        if oid.startswith(prefix):
+            suffix = oid[len(prefix):]
+            if suffix.isdigit():
+                max_seq = max(max_seq, int(suffix))
+    return f"{prefix}{max_seq + 1:03d}"
+
+
+def append_order(order_row: dict) -> None:
+    _, ws_orders, _ = _worksheets()
+    values = [order_row[col] for col in ORDER_COLUMNS]
+    ws_orders.append_row(values, value_input_option="RAW")
+
+
+def update_product_stocks(updates: list[tuple[int, int]]) -> None:
+    ws_products, _, _ = _worksheets()
+    body = [{"range": f"E{row}", "values": [[stock]]} for row, stock in updates]
+    ws_products.batch_update(body, value_input_option="RAW")
+
+
+def append_customer_if_new(phone: str, name: str, city: str) -> None:
+    if find_customer(phone) is not None:
+        return
+    _, _, ws_customers = _worksheets()
+    ws_customers.append_row([phone, name, city, 0, 0, 0], value_input_option="RAW")
