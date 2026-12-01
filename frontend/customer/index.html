@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MoMo Demo Shop — Trợ lý AI Bán Hàng</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="chat-app">
+    <!-- 1. Header: Thương hiệu + Chọn Persona Demo + Nút Test PR & Làm mới -->
+    <header class="chat-header">
+      <div class="brand">
+        <div class="brand-avatar">M</div>
+        <div class="brand-info">
+          <h1>MoMo Demo Shop</h1>
+          <span class="status">
+            <span class="status-dot"></span> Trợ lý AI trực tuyến
+          </span>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <select id="persona-select" title="Chọn khách hàng demo">
+          <option value="0901111111">👑 0901111111 (VIP - HCM)</option>
+          <option value="0381234567">🙂 0381234567 (Khách thường)</option>
+          <option value="0909999999">🚨 0909999999 (Rủi ro cao)</option>
+          <option value="">👤 Khách mới (tự nhập)</option>
+        </select>
+
+        <button id="btn-test-pr" type="button" class="btn-header" title="Giả lập chủ shop bắn thông báo khuyến mãi">
+          🎁 Test PR
+        </button>
+        <button id="btn-reset" type="button" class="btn-header" title="Xóa lịch sử và tạo phiên chat mới">
+          🔄 Làm mới
+        </button>
+      </div>
+    </header>
+
+    <!-- 2. Banner khuyến mãi PR/Re-marketing (Ẩn mặc định, tự bật khi có promo mới) -->
+    <section id="promo-banner" class="promo-banner hidden" aria-live="polite">
+      <div class="promo-content">
+        <div class="promo-header-row">
+          <strong id="promo-title">Ưu đãi mới từ MoMo Shop!</strong>
+          <span id="promo-code" class="promo-code hidden"></span>
+        </div>
+        <p id="promo-text"></p>
+      </div>
+      <div class="promo-actions">
+        <button id="btn-use-promo" type="button" class="btn-promo-apply">Dùng ưu đãi này</button>
+        <button id="btn-close-promo" type="button" class="btn-promo-close" aria-label="Đóng">✕</button>
+      </div>
+    </section>
+
+    <!-- 3. Vùng hiển thị lịch sử hội thoại & thẻ VietQR -->
+    <main id="chat-messages" class="chat-messages"></main>
+
+    <!-- 4. Nút gợi ý nhanh (Quick Replies) giúp test & demo nhanh -->
+    <div class="quick-replies">
+      <button type="button" class="chip" data-msg="Shop đang có những sản phẩm nào ạ?">
+        🛍️ Xem sản phẩm
+      </button>
+      <button type="button" class="chip" data-msg="Mình muốn mua sản phẩm mã P002">
+        ❌ Hỏi mã P002 (Hết hàng)
+      </button>
+      <button type="button" class="chip" data-msg="Mình muốn đặt 2 sản phẩm P001, thanh toán qua MoMo">
+        💳 Đặt 2x P001 (MoMo)
+      </button>
+      <button type="button" class="chip" data-msg="Đặt 3 chiếc P006 giao ra Hà Nội, thanh toán COD">
+        📦 Đặt 3x P006 (Hà Nội COD)
+      </button>
+    </div>
+
+    <!-- 5. Ô nhập tin nhắn -->
+    <form id="chat-form" class="chat-form">
+      <input
+        id="chat-input"
+        type="text"
+        placeholder="Nhập tin nhắn cho trợ lý AI... (VD: Tư vấn áo phông)"
+        autocomplete="off"
+        required
+      />
+      <button id="btn-send" type="submit">Gửi</button>
+    </form>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
