@@ -1,7 +1,8 @@
-// Khi deploy lên AWS S3 ở Bước 4, chỉ cần đổi duy nhất dòng này sang URL EC2 của Dev B
 const API_BASE_URL = "http://127.0.0.1:8000";
+
 const SESSION_STORAGE_KEY = "momo_b2c_session_id";
 const PROMO_POLL_INTERVAL_MS = 4000;
+const QR_EXPIRE_SECONDS = 15 * 60;
 
 // --- DOM Elements ---
 const chatMessagesEl = document.getElementById("chat-messages");
@@ -19,11 +20,23 @@ const promoTextEl = document.getElementById("promo-text");
 const btnUsePromoEl = document.getElementById("btn-use-promo");
 const btnClosePromoEl = document.getElementById("btn-close-promo");
 
+// --- Inline SVG Icons (Lucide style — no emoji UI icons) ---
+const SVG_ICONS = {
+  sparkles: `<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4"/><path d="M22 5h-4"/></svg>`,
+  shieldCheck: `<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>`,
+  clock: `<svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>`,
+  copy: `<svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>`,
+  check: `<svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>`,
+  checkCircle: `<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>`,
+  alertCircle: `<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>`,
+};
+
 // --- State ---
 let sessionId = getOrCreateSessionId();
 let isSending = false;
 let lastSeenPromoId = null;
 let currentPromo = null;
+const activeQrTimers = new Set();
 
 // --- Helpers ---
 function generateSessionId() {
@@ -40,11 +53,24 @@ function getOrCreateSessionId() {
 }
 
 function formatVND(amount) {
-  return new Intl.NumberFormat("vi-VN").format(Number(amount || 0)) + "đ";
+  return `${new Intl.NumberFormat("vi-VN").format(Number(amount || 0))}đ`;
+}
+
+function formatTimeNow() {
+  return new Date().toLocaleTimeString("vi-VN", {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function formatCountdown(totalSeconds) {
+  const mins = String(Math.floor(totalSeconds / 60)).padStart(2, "0");
+  const secs = String(totalSeconds % 60).padStart(2, "0");
+  return `${mins}:${secs}`;
 }
 
 function escapeHtml(str) {
-  return String(str)
+  return String(str ?? "")
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
@@ -53,10 +79,10 @@ function escapeHtml(str) {
 }
 
 function formatBotText(rawText) {
-  // Escape HTML trước để chống XSS, sau đó chuyển **in đậm** và xuống dòng
   const safe = escapeHtml(rawText);
   return safe
     .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
     .replace(/\n/g, "<br>");
 }
 
@@ -64,15 +90,59 @@ function scrollToBottom() {
   chatMessagesEl.scrollTop = chatMessagesEl.scrollHeight;
 }
 
+async function copyTextToClipboard(text, buttonEl) {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const temp = document.createElement("textarea");
+      temp.value = text;
+      temp.style.position = "fixed";
+      temp.style.opacity = "0";
+      document.body.appendChild(temp);
+      temp.select();
+      document.execCommand("copy");
+      temp.remove();
+    }
+
+    const originalHtml = buttonEl.innerHTML;
+    buttonEl.classList.add("is-copied");
+    buttonEl.innerHTML = `${SVG_ICONS.check}<span>Đã chép</span>`;
+    setTimeout(() => {
+      buttonEl.classList.remove("is-copied");
+      buttonEl.innerHTML = originalHtml;
+    }, 1500);
+  } catch {
+    buttonEl.textContent = "Lỗi chép";
+  }
+}
+
+// --- Render Chat Messages ---
 function appendMessage(role, text, isError = false) {
   const row = document.createElement("div");
   row.className = `msg-row ${role}`;
 
+  if (role === "bot") {
+    const avatar = document.createElement("div");
+    avatar.className = "bot-avatar";
+    avatar.innerHTML = SVG_ICONS.sparkles;
+    row.appendChild(avatar);
+  }
+
+  const col = document.createElement("div");
+  col.className = "msg-col";
+
   const bubble = document.createElement("div");
-  bubble.className = `bubble${isError ? " error" : ""}`;
+  bubble.className = `bubble${isError ? " is-error" : ""}`;
   bubble.innerHTML = role === "bot" ? formatBotText(text) : escapeHtml(text);
 
-  row.appendChild(bubble);
+  const time = document.createElement("span");
+  time.className = "msg-time";
+  time.textContent = formatTimeNow();
+
+  col.appendChild(bubble);
+  col.appendChild(time);
+  row.appendChild(col);
   chatMessagesEl.appendChild(row);
   scrollToBottom();
   return row;
@@ -83,9 +153,12 @@ function appendTypingIndicator() {
   row.className = "msg-row bot";
   row.id = "typing-row";
   row.innerHTML = `
-    <div class="bubble">
-      <div class="typing-dots">
-        <span></span><span></span><span></span>
+    <div class="bot-avatar">${SVG_ICONS.sparkles}</div>
+    <div class="msg-col">
+      <div class="bubble" aria-label="Trợ lý AI đang soạn tin nhắn">
+        <div class="typing-dots">
+          <span></span><span></span><span></span>
+        </div>
       </div>
     </div>
   `;
@@ -98,60 +171,185 @@ function removeTypingIndicator() {
   if (el) el.remove();
 }
 
-// --- Render thẻ VietQR động & nút mô phỏng đối soát ---
-function appendVietQRCard(vietqr) {
+// --- Render VietQR Digital Payment Receipt Card ---
+function startQrCountdown(timerEl) {
+  let remaining = QR_EXPIRE_SECONDS;
+  const intervalId = setInterval(() => {
+    remaining -= 1;
+    if (remaining <= 0) {
+      clearInterval(intervalId);
+      activeQrTimers.delete(intervalId);
+      timerEl.classList.add("is-expired");
+      timerEl.innerHTML = `${SVG_ICONS.clock}<span>Hết hạn</span>`;
+      return;
+    }
+    timerEl.innerHTML = `${SVG_ICONS.clock}<span>${formatCountdown(remaining)}</span>`;
+  }, 1000);
+  activeQrTimers.add(intervalId);
+  return intervalId;
+}
+
+function appendVietQRCard(vietqr, orderSummary = null) {
   const row = document.createElement("div");
-  row.className = "msg-row bot";
+  row.className = "msg-row bot qr-row";
+
+  const avatar = document.createElement("div");
+  avatar.className = "bot-avatar";
+  avatar.innerHTML = SVG_ICONS.sparkles;
+  row.appendChild(avatar);
 
   const expectedAmount = Number(vietqr.amount);
   const shortAmount = Math.max(1000, expectedAmount - 50000);
 
-  const card = document.createElement("div");
+  let itemsSummaryHtml = "";
+  if (orderSummary && Array.isArray(orderSummary.items) && orderSummary.items.length > 0) {
+    const itemsText = orderSummary.items
+      .map((item) => `${escapeHtml(item.name || item.id)} x${escapeHtml(item.qty)}`)
+      .join(", ");
+    itemsSummaryHtml = `<div class="receipt-items"><strong>Sản phẩm:</strong> ${itemsText}</div>`;
+  }
+
+  const card = document.createElement("article");
   card.className = "vietqr-card";
+  card.setAttribute("aria-label", `Biên lai thanh toán VietQR đơn ${vietqr.order_id}`);
+
   card.innerHTML = `
-    <div class="vietqr-badge">💳 Thanh toán VietQR / MoMo</div>
-    <div class="vietqr-img-wrap">
-      <img src="${escapeHtml(vietqr.qr_url)}" alt="Mã VietQR đơn ${escapeHtml(vietqr.order_id)}" loading="lazy" />
+    <div class="receipt-header">
+      <span class="receipt-badge">
+        ${SVG_ICONS.shieldCheck}
+        <span>Xác thực VietQR · MoMo</span>
+      </span>
+      <span class="receipt-timer" title="Thời gian hiệu lực mã QR">
+        ${SVG_ICONS.clock}
+        <span>${formatCountdown(QR_EXPIRE_SECONDS)}</span>
+      </span>
     </div>
-    <div class="vietqr-info">
-      <div class="vietqr-info-row">
-        <span>Mã đơn hàng:</span>
-        <strong>${escapeHtml(vietqr.order_id)}</strong>
+
+    <div class="receipt-qr-section">
+      <div class="qr-frame">
+        <div class="qr-skeleton" aria-hidden="true"></div>
+        <img
+          src="${escapeHtml(vietqr.qr_url)}"
+          alt="Mã VietQR thanh toán cho đơn ${escapeHtml(vietqr.order_id)}"
+          loading="lazy"
+        />
       </div>
-      <div class="vietqr-info-row">
-        <span>Số tiền:</span>
-        <strong class="vietqr-amount">${formatVND(expectedAmount)}</strong>
-      </div>
-      <div class="vietqr-info-row">
-        <span>Ngân hàng:</span>
-        <strong>${escapeHtml(vietqr.bank_id)} — ${escapeHtml(vietqr.account_no)}</strong>
-      </div>
-      <div class="vietqr-info-row">
-        <span>Chủ TK:</span>
-        <strong>${escapeHtml(vietqr.account_name)}</strong>
-      </div>
-      <div class="vietqr-info-row">
-        <span>Nội dung CK:</span>
-        <strong>${escapeHtml(vietqr.add_info)}</strong>
-      </div>
+      <p class="qr-caption">Quét mã bằng ứng dụng MoMo hoặc app ngân hàng bất kỳ</p>
     </div>
-    <div class="vietqr-actions">
-      <button type="button" class="btn-sim btn-sim-paid">✅ Thanh toán đủ</button>
-      <button type="button" class="btn-sim btn-sim-mismatch">⚠️ Chuyển thiếu 50k</button>
+
+    <div class="receipt-divider" aria-hidden="true">
+      <span class="cutout cutout-left"></span>
+      <span class="cutout cutout-right"></span>
     </div>
-    <div class="payment-status-box hidden"></div>
+
+    <div class="receipt-details">
+      <div class="receipt-row">
+        <span class="receipt-label">Số tiền thanh toán</span>
+        <strong class="receipt-amount">${formatVND(expectedAmount)}</strong>
+      </div>
+
+      <div class="receipt-row">
+        <span class="receipt-label">Mã đơn hàng</span>
+        <span class="receipt-value">${escapeHtml(vietqr.order_id)}</span>
+      </div>
+
+      <div class="receipt-row">
+        <span class="receipt-label">Ngân hàng · STK</span>
+        <span class="receipt-value-wrap">
+          <span class="receipt-value">${escapeHtml(vietqr.bank_id)} · ${escapeHtml(vietqr.account_no)}</span>
+          <button type="button" class="btn-copy" data-copy-account aria-label="Sao chép số tài khoản">
+            ${SVG_ICONS.copy}
+            <span>Chép</span>
+          </button>
+        </span>
+      </div>
+
+      <div class="receipt-row">
+        <span class="receipt-label">Chủ tài khoản</span>
+        <span class="receipt-value">${escapeHtml(vietqr.account_name)}</span>
+      </div>
+
+      <div class="receipt-row">
+        <span class="receipt-label">Nội dung CK</span>
+        <span class="receipt-value-wrap">
+          <span class="receipt-value">${escapeHtml(vietqr.add_info)}</span>
+          <button type="button" class="btn-copy" data-copy-info aria-label="Sao chép nội dung chuyển khoản">
+            ${SVG_ICONS.copy}
+            <span>Chép</span>
+          </button>
+        </span>
+      </div>
+
+      ${itemsSummaryHtml}
+
+      <div class="receipt-actions">
+        <button type="button" class="btn-sim btn-sim-paid">
+          ${SVG_ICONS.checkCircle}
+          <span>Thanh toán đủ</span>
+        </button>
+        <button type="button" class="btn-sim btn-sim-mismatch">
+          ${SVG_ICONS.alertCircle}
+          <span>Chuyển thiếu 50k</span>
+        </button>
+      </div>
+
+      <div class="payment-status-box hidden" aria-live="polite"></div>
+    </div>
   `;
 
+  // Handle QR image skeleton hide & error fallback
+  const qrImg = card.querySelector(".qr-frame img");
+  const qrSkeleton = card.querySelector(".qr-skeleton");
+  qrImg.addEventListener("load", () => {
+    qrSkeleton.classList.add("hidden");
+    scrollToBottom();
+  });
+  qrImg.addEventListener("error", () => {
+    qrSkeleton.classList.add("hidden");
+    qrImg.alt = "Không tải được ảnh VietQR. Vui lòng kiểm tra kết nối mạng.";
+  });
+
+  // Start 15:00 countdown
+  const timerEl = card.querySelector(".receipt-timer");
+  const timerId = startQrCountdown(timerEl);
+
+  // Copy buttons
+  const btnCopyAccount = card.querySelector("[data-copy-account]");
+  const btnCopyInfo = card.querySelector("[data-copy-info]");
+  btnCopyAccount.addEventListener("click", () => {
+    copyTextToClipboard(String(vietqr.account_no || ""), btnCopyAccount);
+  });
+  btnCopyInfo.addEventListener("click", () => {
+    copyTextToClipboard(String(vietqr.add_info || ""), btnCopyInfo);
+  });
+
+  // Payment reconciliation simulation buttons
   const btnPaid = card.querySelector(".btn-sim-paid");
   const btnMismatch = card.querySelector(".btn-sim-mismatch");
   const statusBox = card.querySelector(".payment-status-box");
 
   btnPaid.addEventListener("click", () => {
-    simulatePayment(vietqr.order_id, expectedAmount, expectedAmount, statusBox, [btnPaid, btnMismatch]);
+    simulatePayment(
+      vietqr.order_id,
+      expectedAmount,
+      expectedAmount,
+      statusBox,
+      [btnPaid, btnMismatch],
+      timerId,
+      timerEl
+    );
   });
 
   btnMismatch.addEventListener("click", () => {
-    simulatePayment(vietqr.order_id, shortAmount, expectedAmount, statusBox, [btnPaid, btnMismatch]);
+    simulatePayment(
+      vietqr.order_id,
+      shortAmount,
+      expectedAmount,
+      statusBox,
+      [btnPaid, btnMismatch],
+      timerId,
+      timerEl
+    );
   });
 
   row.appendChild(card);
@@ -159,8 +357,20 @@ function appendVietQRCard(vietqr) {
   scrollToBottom();
 }
 
-async function simulatePayment(orderId, paidAmount, expectedAmount, statusBox, buttons) {
-  buttons.forEach((b) => (b.disabled = true));
+// --- Luồng API 2: Đối soát thanh toán (PATCH /orders/{order_id}/payment + Fallback 404/405) ---
+async function simulatePayment(
+  orderId,
+  paidAmount,
+  expectedAmount,
+  statusBox,
+  buttons,
+  timerId,
+  timerEl
+) {
+  buttons.forEach((btn) => {
+    btn.disabled = true;
+  });
+
   statusBox.className = "payment-status-box";
   statusBox.textContent = "Đang gửi tín hiệu đối soát thanh toán...";
 
@@ -176,12 +386,16 @@ async function simulatePayment(orderId, paidAmount, expectedAmount, statusBox, b
       }
     );
 
-    // Fallback UI khi Dev B chưa mở route PATCH /orders/{order_id}/payment
     if (res.status === 404 || res.status === 405) {
       statusBox.className = `payment-status-box ${isExact ? "paid" : "mismatch"}`;
-      statusBox.innerHTML = isExact
-        ? `<strong>[Demo Fallback] Trạng thái: Paid</strong><br>Đã ghi nhận đủ ${formatVND(paidAmount)}. (Chờ Dev B mở route PATCH /orders/{id}/payment để đồng bộ Sheets)`
-        : `<strong>[Demo Fallback] Trạng thái: Mismatch</strong><br>Khách chuyển ${formatVND(paidAmount)} / ${formatVND(expectedAmount)} — thiếu ${formatVND(expectedAmount - paidAmount)}.`;
+      if (isExact) {
+        clearInterval(timerId);
+        activeQrTimers.delete(timerId);
+        timerEl.innerHTML = `${SVG_ICONS.check}<span>Đã thanh toán</span>`;
+        statusBox.innerHTML = `<strong>[Demo Fallback] Trạng thái: Paid</strong><br>Đã ghi nhận đủ ${formatVND(paidAmount)} cho đơn ${escapeHtml(orderId)}. (Chờ Backend mở route PATCH /orders/{id}/payment để đồng bộ Sheets)`;
+      } else {
+        statusBox.innerHTML = `<strong>[Demo Fallback] Trạng thái: Mismatch</strong><br>Nhận ${formatVND(paidAmount)} / ${formatVND(expectedAmount)} — thiếu ${formatVND(expectedAmount - paidAmount)}.`;
+      }
       return;
     }
 
@@ -195,18 +409,26 @@ async function simulatePayment(orderId, paidAmount, expectedAmount, statusBox, b
     const isPaid = String(statusText).toLowerCase() === "paid";
 
     statusBox.className = `payment-status-box ${isPaid ? "paid" : "mismatch"}`;
-    statusBox.innerHTML = isPaid
-      ? `<strong>✅ Đối soát thành công: ${escapeHtml(statusText)}</strong><br>Đã nhận đủ ${formatVND(paidAmount)} cho đơn ${escapeHtml(orderId)}.`
-      : `<strong>⚠️ Cảnh báo lệch tiền: ${escapeHtml(statusText)}</strong><br>Nhận ${formatVND(paidAmount)} / ${formatVND(expectedAmount)} (lệch ${formatVND(expectedAmount - paidAmount)}).`;
+    if (isPaid) {
+      clearInterval(timerId);
+      activeQrTimers.delete(timerId);
+      timerEl.innerHTML = `${SVG_ICONS.check}<span>Đã thanh toán</span>`;
+      statusBox.innerHTML = `<strong>Đối soát thành công: ${escapeHtml(statusText)}</strong><br>Đã nhận đủ ${formatVND(paidAmount)} cho đơn ${escapeHtml(orderId)}.`;
+    } else {
+      statusBox.innerHTML = `<strong>Cảnh báo lệch tiền: ${escapeHtml(statusText)}</strong><br>Nhận ${formatVND(paidAmount)} / ${formatVND(expectedAmount)} (lệch ${formatVND(expectedAmount - paidAmount)}).`;
+    }
   } catch (err) {
     statusBox.className = "payment-status-box error";
-    statusBox.textContent = `Không gọi được API đối soát: ${err.message}`;
+    statusBox.textContent = `Không thể gọi API đối soát: ${err.message}`;
   } finally {
-    buttons.forEach((b) => (b.disabled = false));
+    buttons.forEach((btn) => {
+      btn.disabled = false;
+    });
+    scrollToBottom();
   }
 }
 
-// --- Gửi tin nhắn tới POST /chat ---
+// --- Luồng API 1: Chat với Gemini Agent (POST /chat & POST /chat/reset?session_id=...) ---
 async function sendMessage(text) {
   const trimmed = text.trim();
   if (!trimmed || isSending) return;
@@ -239,16 +461,16 @@ async function sendMessage(text) {
       throw new Error(data.detail || `Lỗi máy chủ (${res.status})`);
     }
 
-    appendMessage("bot", data.reply);
+    appendMessage("bot", data.reply || "Hệ thống không có phản hồi.");
 
     if (data.vietqr) {
-      appendVietQRCard(data.vietqr);
+      appendVietQRCard(data.vietqr, data.order_summary || null);
     }
   } catch (err) {
     removeTypingIndicator();
     appendMessage(
       "bot",
-      `Không thể kết nối trợ lý AI: ${err.message}. Hãy kiểm tra server FastAPI đang chạy ở cổng 8000 nhé!`,
+      `Không thể kết nối tới trợ lý AI: ${err.message}. Vui lòng kiểm tra Backend FastAPI đang chạy tại ${API_BASE_URL}.`,
       true
     );
   } finally {
@@ -259,15 +481,17 @@ async function sendMessage(text) {
   }
 }
 
-// --- Làm mới phiên chat (Lưu ý: session_id truyền qua query string đúng theo chat.py) ---
 async function resetChat() {
+  activeQrTimers.forEach((id) => clearInterval(id));
+  activeQrTimers.clear();
+
   try {
     await fetch(
       `${API_BASE_URL}/chat/reset?session_id=${encodeURIComponent(sessionId)}`,
       { method: "POST" }
     );
   } catch (err) {
-    console.warn("Reset backend warning:", err);
+    console.warn("Cảnh báo reset phiên trên server:", err);
   }
 
   sessionId = generateSessionId();
@@ -279,11 +503,11 @@ async function resetChat() {
 function showWelcomeMessage() {
   appendMessage(
     "bot",
-    "Xin chào anh/chị! Em là **Trợ lý AI của MoMo Demo Shop** 🛍️\nEm có thể giúp anh/chị kiểm tra tồn kho, tư vấn sản phẩm và tạo đơn thanh toán VietQR nhanh chóng. Anh/chị đang tìm món đồ nào ạ?"
+    "Xin chào anh/chị! Em là **Trợ lý AI của MoMo Demo Shop**.\nEm có thể giúp anh/chị kiểm tra tồn kho thực tế, tư vấn sản phẩm và tạo đơn thanh toán **VietQR động** nhanh chóng. Anh/chị đang quan tâm sản phẩm nào ạ?"
   );
 }
 
-// --- Polling & Broadcast PR/Re-marketing ---
+// --- Luồng API 3: PR / Re-marketing (Polling 4s GET /promotions/latest & POST /promotions/broadcast) ---
 async function pollLatestPromotion() {
   const phone = personaSelectEl.value;
   const query = phone ? `?phone=${encodeURIComponent(phone)}` : "";
@@ -300,12 +524,12 @@ async function pollLatestPromotion() {
     currentPromo = promo;
     renderPromoBanner(promo);
   } catch {
-    // Bỏ qua lỗi mạng tạm thời khi polling ngầm để tránh spam giao diện
+    // Bỏ qua lỗi mạng tạm thời trong lúc polling ngầm
   }
 }
 
 function renderPromoBanner(promo) {
-  promoTitleEl.textContent = promo.title || "Ưu đãi đặc biệt!";
+  promoTitleEl.textContent = promo.title || "Ưu đãi mới từ MoMo Shop";
   promoTextEl.textContent = promo.content || "";
 
   if (promo.discount_code) {
@@ -320,28 +544,39 @@ function renderPromoBanner(promo) {
 
 async function triggerTestPromo() {
   const phone = personaSelectEl.value || null;
+  btnTestPrEl.disabled = true;
+
   try {
     const res = await fetch(`${API_BASE_URL}/promotions/broadcast`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        title: "🎉 Flash Sale Tri Ân Khách MoMo!",
-        content: "Giảm ngay 20% cho đơn đặt hàng hôm nay qua VietQR MoMo.",
+        title: "Flash Sale Tri Ân Khách MoMo",
+        content: "Giảm 20% cho đơn hàng đặt hôm nay và thanh toán qua VietQR MoMo.",
         discount_code: "MOMO20",
         target_phone: phone,
       }),
     });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    // Gọi poll ngay lập tức để hiện banner không cần đợi hết 4 giây
+
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+
     await pollLatestPromotion();
   } catch (err) {
-    appendMessage("bot", `Không phát được thông báo PR thử nghiệm: ${err.message}`, true);
+    appendMessage(
+      "bot",
+      `Không thể phát thông báo PR thử nghiệm: ${err.message}`,
+      true
+    );
+  } finally {
+    btnTestPrEl.disabled = false;
   }
 }
 
 // --- Event Listeners ---
-chatFormEl.addEventListener("submit", (e) => {
-  e.preventDefault();
+chatFormEl.addEventListener("submit", (event) => {
+  event.preventDefault();
   sendMessage(chatInputEl.value);
 });
 
@@ -362,16 +597,15 @@ btnClosePromoEl.addEventListener("click", () => {
 btnUsePromoEl.addEventListener("click", () => {
   promoBannerEl.classList.add("hidden");
   if (!currentPromo) return;
-  const codePart = currentPromo.discount_code
+  const codeText = currentPromo.discount_code
     ? ` (mã ${currentPromo.discount_code})`
     : "";
   sendMessage(
-    `Mình muốn áp dụng ưu đãi "${currentPromo.title}"${codePart}. Shop tư vấn giúp mình sản phẩm đang còn hàng nhé!`
+    `Mình muốn áp dụng ưu đãi "${currentPromo.title}"${codeText}. Shop tư vấn giúp mình sản phẩm đang còn hàng nhé!`
   );
 });
 
 personaSelectEl.addEventListener("change", () => {
-  // Kiểm tra lại xem persona vừa chọn có ưu đãi riêng nào không
   lastSeenPromoId = null;
   pollLatestPromotion();
 });
