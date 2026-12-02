@@ -12,9 +12,10 @@ from src.db.sheets import (
     next_order_id,
     update_order_payment,
     update_product_stocks,
+    find_customer
 )
 from src.schemas import OrderCreate, PaymentUpdate
-
+from src.services.risk_model import predict_risks
 router = APIRouter(tags=["Orders"])
 
 # shortcut: in-memory promo registry seeded with MOMO20, move to Sheets if running multiple workers
@@ -93,8 +94,18 @@ def create_order(order: OrderCreate) -> dict:
     total_amount = subtotal_amount - discount_amount
 
     now = datetime.now()
-    # shortcut: hardcode Green until Phase 2 ML fraud model is wired in
-    risk_score = "Green"
+    try:
+        customer = find_customer(order.customer_phone)
+    except (gspread.exceptions.GSpreadException, OSError) as exc:
+        raise HTTPException(status_code=503, detail="Failed to read customers from Google Sheets") from exc
+    risk_score, risk_probability = predict_risks(
+        payment_method=order.payment_method,
+        delivery_city=order.delivery_city,
+        total_amount=total_amount,
+        total_quantity=total_quantity,
+        customer=customer,
+        order_time=now
+    )
 
     try:
         order_id = next_order_id(now.strftime("%Y%m%d"))
@@ -136,6 +147,7 @@ def create_order(order: OrderCreate) -> dict:
         "payment_status": "Pending",
         "order_status": "Pending",
         "risk_score": risk_score,
+        "risk_probability": risk_probability,
     }
 
 
