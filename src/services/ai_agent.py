@@ -31,8 +31,9 @@ QUY TẮC BẮT BUỘC (KHÔNG ĐƯỢC VI PHẠM):
    - Tỉnh/Thành phố giao hàng (`delivery_city`, chuẩn hóa ngắn gọn như: TP.HCM, Hà Nội, Đà Nẵng, Cần Thơ, Hải Phòng...)
    - Địa chỉ chi tiết (`delivery_address`)
    - Phương thức thanh toán (`payment_method`: chỉ chọn "MoMo" hoặc "COD")
-5. Nếu khách chọn thanh toán "MoMo" và hàm `tao_don_hang` trả về thành công, hãy thông báo mã đơn hàng, tổng tiền chính xác từ kết quả hàm, và hướng dẫn khách quét mã VietQR hiển thị ngay bên dưới khung chat để hoàn tất.
-6. Không được đánh giá hay nói với khách về điểm rủi ro (risk_score). Luôn giữ thái độ chuyên nghiệp với mọi khách hàng.
+5. Nếu khách dùng mã giảm giá (VD: `MOMO20` giảm 20% cho đơn thanh toán `MoMo`), hãy truyền đúng mã vào tham số `discount_code` của `tao_don_hang`. Tuyệt đối KHÔNG tự tính nhẩm tiền giảm — chỉ báo số tiền thực tế từ kết quả `tao_don_hang` trả về.
+6. Nếu khách chọn thanh toán "MoMo" và hàm `tao_don_hang` trả về thành công, hãy thông báo mã đơn hàng, tổng tiền chính xác từ kết quả hàm, và hướng dẫn khách quét mã VietQR hiển thị ngay bên dưới khung chat để hoàn tất.
+7. Không được đánh giá hay nói với khách về điểm rủi ro (risk_score). Luôn giữ thái độ chuyên nghiệp với mọi khách hàng.
 """.strip()
 
 
@@ -98,11 +99,13 @@ def _build_tools(session_id: str):
         delivery_address: str,
         payment_method: str,
         items: list[OrderItemTool],
+        discount_code: str = "",
     ) -> dict[str, Any]:
         """
         Tạo đơn hàng mới sau khi khách đã cung cấp đủ thông tin nhận hàng và thanh toán.
         `payment_method` bắt buộc là "MoMo" hoặc "COD".
         `items` là danh sách sản phẩm gồm `product_id` (VD: "P001") và `qty` (số lượng > 0).
+        `discount_code` là mã giảm giá khách cung cấp (VD: "MOMO20"), để trống nếu không có.
         """
         raw_method = payment_method.strip()
         normalized_method = (
@@ -130,6 +133,7 @@ def _build_tools(session_id: str):
                 delivery_address=delivery_address.strip(),
                 payment_method=normalized_method,
                 items=raw_items,
+                discount_code=discount_code.strip() or None,
             )
         except ValidationError as exc:
             return {"success": False, "error": f"Dữ liệu đơn hàng không hợp lệ: {exc}"}
@@ -154,6 +158,9 @@ def _build_tools(session_id: str):
         return {
             "success": True,
             "order_id": order_summary["order_id"],
+            "subtotal_amount": order_summary["subtotal_amount"],
+            "discount_code": order_summary["discount_code"],
+            "discount_amount": order_summary["discount_amount"],
             "total_amount": order_summary["total_amount"],
             "payment_method": order_summary["payment_method"],
             "has_vietqr": vietqr_data is not None,

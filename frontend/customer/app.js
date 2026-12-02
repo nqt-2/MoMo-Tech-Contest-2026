@@ -206,7 +206,11 @@ function appendVietQRCard(vietqr, orderSummary = null) {
     const itemsText = orderSummary.items
       .map((item) => `${escapeHtml(item.name || item.id)} x${escapeHtml(item.qty)}`)
       .join(", ");
-    itemsSummaryHtml = `<div class="receipt-items"><strong>Sản phẩm:</strong> ${itemsText}</div>`;
+    const discountNote =
+      orderSummary.discount_amount > 0
+        ? `<br><strong>Ưu đãi (${escapeHtml(orderSummary.discount_code)}):</strong> -${formatVND(orderSummary.discount_amount)}`
+        : "";
+    itemsSummaryHtml = `<div class="receipt-items"><strong>Sản phẩm:</strong> ${itemsText}${discountNote}</div>`;
   }
 
   const card = document.createElement("article");
@@ -357,7 +361,7 @@ function appendVietQRCard(vietqr, orderSummary = null) {
   scrollToBottom();
 }
 
-// --- Luồng API 2: Đối soát thanh toán (PATCH /orders/{order_id}/payment + Fallback 404/405) ---
+// --- Luồng API 2: Đối soát thanh toán (PATCH /orders/{order_id}/payment) ---
 async function simulatePayment(
   orderId,
   paidAmount,
@@ -385,19 +389,6 @@ async function simulatePayment(
         body: JSON.stringify({ paid_amount: paidAmount }),
       }
     );
-
-    if (res.status === 404 || res.status === 405) {
-      statusBox.className = `payment-status-box ${isExact ? "paid" : "mismatch"}`;
-      if (isExact) {
-        clearInterval(timerId);
-        activeQrTimers.delete(timerId);
-        timerEl.innerHTML = `${SVG_ICONS.check}<span>Đã thanh toán</span>`;
-        statusBox.innerHTML = `<strong>[Demo Fallback] Trạng thái: Paid</strong><br>Đã ghi nhận đủ ${formatVND(paidAmount)} cho đơn ${escapeHtml(orderId)}. (Chờ Backend mở route PATCH /orders/{id}/payment để đồng bộ Sheets)`;
-      } else {
-        statusBox.innerHTML = `<strong>[Demo Fallback] Trạng thái: Mismatch</strong><br>Nhận ${formatVND(paidAmount)} / ${formatVND(expectedAmount)} — thiếu ${formatVND(expectedAmount - paidAmount)}.`;
-      }
-      return;
-    }
 
     if (!res.ok) {
       const errData = await res.json().catch(() => ({}));

@@ -11,6 +11,7 @@ class OrderCreate(BaseModel):
     delivery_address: str = Field(min_length = 1)
     payment_method: Literal["MoMo", "COD"]
     items: list[OrderItem] = Field(min_length=1)
+    discount_code: str | None = None
 
 class PaymentUpdate(BaseModel):
     paid_amount: int = Field(ge = 0)

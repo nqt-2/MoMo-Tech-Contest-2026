@@ -77,6 +77,15 @@ def update_product_stocks(updates: list[tuple[int, int]]) -> None:
     ws_products.batch_update(body, value_input_option="RAW")
 
 
+def update_order_payment(row_num: int, paid_amount: int, payment_status: str) -> None:
+    _, ws_orders, _ = _worksheets()
+    body = [
+        {"range": f"I{row_num}", "values": [[paid_amount]]},
+        {"range": f"K{row_num}", "values": [[payment_status]]},
+    ]
+    ws_orders.batch_update(body, value_input_option="RAW")
+
+
 def append_customer_if_new(phone: str, name: str, city: str) -> None:
     if find_customer(phone) is not None:
         return
