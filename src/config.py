@@ -19,3 +19,5 @@ VIETQR_TEMPLATE = os.getenv("VIETQR_TEMPLATE", "compact2").strip()
 # --- Google Sheets (Mock DB của Dev B) ---
 SHEET_ID = os.getenv("GOOGLE_SHEET_ID", "1y8Q9ItvLavCFTJ2LsyGs6DqZ1d4Q-oo-Hy1Lr5a1-aM").strip()
 CREDS_PATH = Path(os.getenv("GOOGLE_CREDS_PATH", str(ROOT_DIR / "credentials.json")))
+
+MODEL_PATH = ROOT_DIR / "models" / "fraud_model.pkl"

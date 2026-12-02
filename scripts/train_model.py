@@ -8,10 +8,9 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.metrics import roc_auc_score, log_loss, confusion_matrix, classification_report
 from typing import Literal
 import joblib
-
+from src.config import MODEL_PATH
 ROOT_DIR = Path(__file__).resolve().parent.parent
 DATA_PATH = ROOT_DIR / "data/train_fraud.csv"
-MODEL_PATH = ROOT_DIR / "models/fraud_model.pkl"
 FEATURE_NAMES = [
     "cancel_rate",
     "total_successful_orders",
