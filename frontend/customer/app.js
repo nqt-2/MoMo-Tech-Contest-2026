@@ -29,6 +29,7 @@ const SVG_ICONS = {
   check: `<svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>`,
   checkCircle: `<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>`,
   alertCircle: `<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>`,
+  truck: `<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2"/><path d="M15 18H9"/><path d="M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.624l-3.48-4.35A1 1 0 0 0 17.52 8H14"/><circle cx="17" cy="18" r="2"/><circle cx="7" cy="18" r="2"/></svg>`,
 };
 
 // --- State ---
@@ -361,6 +362,106 @@ function appendVietQRCard(vietqr, orderSummary = null) {
   scrollToBottom();
 }
 
+// --- Render Phiếu xác nhận đơn hàng COD (tuyệt đối không hiển thị risk_score cho khách) ---
+function appendCodOrderCard(orderSummary) {
+  const row = document.createElement("div");
+  row.className = "msg-row bot qr-row";
+
+  const avatar = document.createElement("div");
+  avatar.className = "bot-avatar";
+  avatar.innerHTML = SVG_ICONS.sparkles;
+  row.appendChild(avatar);
+
+  let itemsSummaryHtml = "";
+  if (Array.isArray(orderSummary.items) && orderSummary.items.length > 0) {
+    const itemsText = orderSummary.items
+      .map((item) => `${escapeHtml(item.name || item.id)} x${escapeHtml(item.qty)}`)
+      .join(", ");
+    const discountNote =
+      Number(orderSummary.discount_amount || 0) > 0
+        ? `<br><strong>Ưu đãi (${escapeHtml(orderSummary.discount_code)}):</strong> -${formatVND(orderSummary.discount_amount)}`
+        : "";
+    itemsSummaryHtml = `<div class="receipt-items"><strong>Sản phẩm:</strong> ${itemsText}${discountNote}</div>`;
+  }
+
+  const orderId = String(orderSummary.order_id || "");
+  const recipientText = [orderSummary.customer_name, orderSummary.customer_phone]
+    .filter(Boolean)
+    .map((val) => escapeHtml(val))
+    .join(" · ");
+  const addressText = orderSummary.delivery_city
+    ? `${escapeHtml(orderSummary.delivery_address || "")} (${escapeHtml(orderSummary.delivery_city)})`
+    : escapeHtml(orderSummary.delivery_address || "");
+
+  const card = document.createElement("article");
+  card.className = "vietqr-card cod-card";
+  card.setAttribute("aria-label", `Phiếu xác nhận đơn COD ${orderId}`);
+
+  card.innerHTML = `
+    <div class="receipt-header cod-header">
+      <span class="receipt-badge cod-badge">
+        ${SVG_ICONS.truck}
+        <span>Đơn hàng COD · Đã tiếp nhận</span>
+      </span>
+      <span class="receipt-timer cod-status-pill">
+        ${SVG_ICONS.clock}
+        <span>Chờ xác nhận</span>
+      </span>
+    </div>
+
+    <div class="receipt-details cod-details">
+      <div class="receipt-row">
+        <span class="receipt-label">Tổng tiền thu hộ</span>
+        <strong class="receipt-amount">${formatVND(orderSummary.total_amount)}</strong>
+      </div>
+
+      <div class="receipt-row">
+        <span class="receipt-label">Mã đơn hàng</span>
+        <span class="receipt-value-wrap">
+          <span class="receipt-value">${escapeHtml(orderId)}</span>
+          <button type="button" class="btn-copy" data-copy-order-id aria-label="Sao chép mã đơn hàng">
+            ${SVG_ICONS.copy}
+            <span>Chép</span>
+          </button>
+        </span>
+      </div>
+
+      <div class="receipt-row">
+        <span class="receipt-label">Thanh toán</span>
+        <span class="receipt-value">Thu hộ khi nhận hàng (COD)</span>
+      </div>
+
+      <div class="receipt-row">
+        <span class="receipt-label">Người nhận</span>
+        <span class="receipt-value">${recipientText}</span>
+      </div>
+
+      <div class="receipt-row">
+        <span class="receipt-label">Địa chỉ giao</span>
+        <span class="receipt-value">${addressText}</span>
+      </div>
+
+      ${itemsSummaryHtml}
+
+      <div class="payment-status-box cod-notice" aria-live="polite">
+        ${SVG_ICONS.checkCircle}
+        <span>Shop đã tiếp nhận đơn COD và sẽ xác nhận sớm. Anh/chị vui lòng giữ liên lạc qua SĐT trên nhé!</span>
+      </div>
+    </div>
+  `;
+
+  const btnCopyOrderId = card.querySelector("[data-copy-order-id]");
+  if (btnCopyOrderId) {
+    btnCopyOrderId.addEventListener("click", () => {
+      copyTextToClipboard(orderId, btnCopyOrderId);
+    });
+  }
+
+  row.appendChild(card);
+  chatMessagesEl.appendChild(row);
+  scrollToBottom();
+}
+
 // --- Luồng API 2: Đối soát thanh toán (PATCH /orders/{order_id}/payment) ---
 async function simulatePayment(
   orderId,
@@ -378,7 +479,8 @@ async function simulatePayment(
   statusBox.className = "payment-status-box";
   statusBox.textContent = "Đang gửi tín hiệu đối soát thanh toán...";
 
-  const isExact = paidAmount >= expectedAmount;
+  const isExact = Number(paidAmount) === Number(expectedAmount);
+  const diffAmount = Math.abs(Number(expectedAmount) - Number(paidAmount));
 
   try {
     const res = await fetch(
@@ -389,6 +491,19 @@ async function simulatePayment(
         body: JSON.stringify({ paid_amount: paidAmount }),
       }
     );
+
+    if (res.status === 404 || res.status === 405) {
+      statusBox.className = `payment-status-box ${isExact ? "paid" : "mismatch"}`;
+      if (isExact) {
+        clearInterval(timerId);
+        activeQrTimers.delete(timerId);
+        timerEl.innerHTML = `${SVG_ICONS.check}<span>Đã thanh toán (Demo)</span>`;
+        statusBox.innerHTML = `<strong>Mô phỏng đối soát (Fallback HTTP ${res.status}): Paid</strong><br>Đã ghi nhận cục bộ ${formatVND(paidAmount)} cho đơn ${escapeHtml(orderId)}.`;
+      } else {
+        statusBox.innerHTML = `<strong>Mô phỏng lệch tiền (Fallback HTTP ${res.status}): Mismatch</strong><br>Nhận ${formatVND(paidAmount)} / ${formatVND(expectedAmount)} (lệch ${formatVND(diffAmount)}).`;
+      }
+      return;
+    }
 
     if (!res.ok) {
       const errData = await res.json().catch(() => ({}));
@@ -406,7 +521,7 @@ async function simulatePayment(
       timerEl.innerHTML = `${SVG_ICONS.check}<span>Đã thanh toán</span>`;
       statusBox.innerHTML = `<strong>Đối soát thành công: ${escapeHtml(statusText)}</strong><br>Đã nhận đủ ${formatVND(paidAmount)} cho đơn ${escapeHtml(orderId)}.`;
     } else {
-      statusBox.innerHTML = `<strong>Cảnh báo lệch tiền: ${escapeHtml(statusText)}</strong><br>Nhận ${formatVND(paidAmount)} / ${formatVND(expectedAmount)} (lệch ${formatVND(expectedAmount - paidAmount)}).`;
+      statusBox.innerHTML = `<strong>Cảnh báo lệch tiền: ${escapeHtml(statusText)}</strong><br>Nhận ${formatVND(paidAmount)} / ${formatVND(expectedAmount)} (lệch ${formatVND(diffAmount)}).`;
     }
   } catch (err) {
     statusBox.className = "payment-status-box error";
@@ -456,6 +571,8 @@ async function sendMessage(text) {
 
     if (data.vietqr) {
       appendVietQRCard(data.vietqr, data.order_summary || null);
+    } else if (data.order_summary) {
+      appendCodOrderCard(data.order_summary);
     }
   } catch (err) {
     removeTypingIndicator();
