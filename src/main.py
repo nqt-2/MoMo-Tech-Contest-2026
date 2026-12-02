@@ -5,7 +5,7 @@ from src.db.sheets import (
     get_all_customers,
     get_all_products,
 )
-from src.routers import chat, orders
+from src.routers import chat, dashboard, orders
 
 app = FastAPI(title="MoMo Agentic AI Backend")
 
@@ -17,6 +17,7 @@ app.add_middleware(
 )
 app.include_router(orders.router)
 app.include_router(chat.router)
+app.include_router(dashboard.router)
 
 
 @app.get("/health")
