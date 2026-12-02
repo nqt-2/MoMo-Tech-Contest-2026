@@ -3,6 +3,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from src.db.sheets import get_all_orders, get_all_products
+from src.routers.orders import register_promo_discount
 from src.schemas import ChatRequest, ChatResponse, PromoMessage
 from src.services.ai_agent import (
     chat_with_agent,
@@ -63,6 +64,7 @@ def broadcast_promotion(payload: PromoCreateRequest) -> PromoMessage:
         target_phone=payload.target_phone,
         created_at=now.strftime("%Y-%m-%d %H:%M:%S"),
     )
+    register_promo_discount(payload.discount_code, f"{payload.title} {payload.content}")
     return LATEST_PROMO
 
 
