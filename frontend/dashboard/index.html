@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MoMo Demo Shop — Dashboard Vận Hành &amp; Chống Bom Hàng (B2B)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="style.css" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+</head>
+<body>
+  <div class="dashboard-shell">
+    <!-- Top Header đồng bộ ngôn ngữ thiết kế với khung Chat B2C -->
+    <header class="top-header">
+      <div class="brand">
+        <div class="brand-avatar" aria-hidden="true">M</div>
+        <div class="brand-meta">
+          <div class="brand-title-row">
+            <h1>MoMo Demo Shop · Trung Tâm Vận Hành B2B</h1>
+            <span class="trust-pill" title="Tích hợp ML Chống Bom Hàng & Đối Soát VietQR">
+              <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
+                <path d="m9 12 2 2 4-4" />
+              </svg>
+              <span>AI Risk · VietQR</span>
+            </span>
+          </div>
+          <p class="status-line" role="status" aria-atomic="true">
+            <span id="sync-dot" class="status-dot" aria-hidden="true"></span>
+            <span id="sync-status-text">Đang đồng bộ dữ liệu Google Sheets...</span>
+          </p>
+        </div>
+      </div>
+
+      <div class="header-controls">
+        <a
+          href="../customer/index.html"
+          target="_blank"
+          rel="noopener"
+          class="btn-action"
+          title="Mở khung Chatbot B2C ở tab mới để test song song"
+        >
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z" />
+          </svg>
+          <span>Mở Chat B2C</span>
+        </a>
+
+        <button
+          id="btn-toggle-poll"
+          type="button"
+          class="btn-action btn-action-ghost"
+          aria-pressed="true"
+          title="Bật hoặc tạm dừng tự động tải lại mỗi 5 giây"
+        >
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="10" />
+            <polyline points="12 6 12 12 16 14" />
+          </svg>
+          <span id="poll-label">Tự động: 5s</span>
+        </button>
+
+        <button
+          id="btn-refresh"
+          type="button"
+          class="btn-action btn-action-ghost"
+          title="Tải lại dữ liệu ngay lập tức"
+        >
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+            <path d="M3 3v5h5" />
+          </svg>
+          <span>Làm mới</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Banner thông báo lỗi kết nối (ẩn mặc định) -->
+    <div id="error-banner" class="alert-banner hidden" role="alert">
+      <svg class="icon icon-md" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="10" />
+        <line x1="12" y1="8" x2="12" y2="12" />
+        <line x1="12" y1="16" x2="12.01" y2="16" />
+      </svg>
+      <span id="error-banner-text">Không thể kết nối Backend FastAPI.</span>
+    </div>
+
+    <!-- Hàng 1: 4 Thẻ KPI Tổng quan & Đối soát -->
+    <section class="kpi-grid" aria-label="Chỉ số vận hành tổng quan">
+      <article class="kpi-card kpi-brand">
+        <div class="kpi-top">
+          <span class="kpi-label">Doanh thu đã khớp lệnh</span>
+          <span class="kpi-icon-box brand" aria-hidden="true">
+            <svg class="icon icon-md" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <rect width="20" height="14" x="2" y="5" rx="2" />
+              <line x1="2" x2="22" y1="10" y2="10" />
+            </svg>
+          </span>
+        </div>
+        <strong id="kpi-paid-revenue" class="kpi-value">0đ</strong>
+        <p id="kpi-total-orders" class="kpi-sub">Trên tổng 0 đơn hàng</p>
+      </article>
+
+      <article class="kpi-card">
+        <div class="kpi-top">
+          <span class="kpi-label">Tiền đang chờ thu (Pending)</span>
+          <span class="kpi-icon-box neutral" aria-hidden="true">
+            <svg class="icon icon-md" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="10" />
+              <polyline points="12 6 12 12 16 14" />
+            </svg>
+          </span>
+        </div>
+        <strong id="kpi-pending-amount" class="kpi-value">0đ</strong>
+        <p class="kpi-sub">Đơn COD &amp; VietQR chờ thanh toán</p>
+      </article>
+
+      <article id="kpi-red-card" class="kpi-card">
+        <div class="kpi-top">
+          <span class="kpi-label">Đơn rủi ro Đỏ chờ duyệt</span>
+          <span class="kpi-icon-box danger" aria-hidden="true">
+            <svg class="icon icon-md" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z" />
+              <path d="M12 9v4" />
+              <path d="M12 17h.01" />
+            </svg>
+          </span>
+        </div>
+        <strong id="kpi-red-alerts" class="kpi-value text-danger">0</strong>
+        <p class="kpi-sub">ML cảnh báo nguy cơ bom hàng cao</p>
+      </article>
+
+      <article id="kpi-mismatch-card" class="kpi-card">
+        <div class="kpi-top">
+          <span class="kpi-label">Lệch đối soát &amp; Kho sắp hết</span>
+          <span class="kpi-icon-box warn" aria-hidden="true">
+            <svg class="icon icon-md" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
+            </svg>
+          </span>
+        </div>
+        <strong id="kpi-mismatch-count" class="kpi-value text-warn">0 đơn lệch</strong>
+        <p id="kpi-mismatch-sub" class="kpi-sub">Thiếu 0đ · 0 mã SP tồn kho &le; 2</p>
+      </article>
+    </section>
+
+    <!-- Hàng 2: Biểu đồ Phân tích & Trạm phát PR / Re-marketing -->
+    <section class="analytics-grid" aria-label="Biểu đồ doanh thu, rủi ro và công cụ PR">
+      <!-- Khối Biểu đồ (Trái) -->
+      <div class="panel charts-panel">
+        <div class="panel-header">
+          <div>
+            <h2>Biểu đồ Doanh thu &amp; Phân bổ Rủi ro ML</h2>
+            <p class="panel-subtitle">Theo dõi xu hướng đơn hợp lệ và tỷ lệ nhãn Green / Yellow / Red từ Scikit-learn</p>
+          </div>
+        </div>
+
+        <div class="charts-inner-grid">
+          <div class="chart-box">
+            <h3 class="chart-title">Doanh thu đơn hàng theo ngày</h3>
+            <div class="canvas-wrap">
+              <canvas id="revenue-chart" aria-label="Biểu đồ đường doanh thu theo ngày" role="img"></canvas>
+            </div>
+          </div>
+
+          <div class="chart-box chart-box-risk">
+            <h3 class="chart-title">Phân loại rủi ro đơn hàng</h3>
+            <div class="canvas-wrap canvas-wrap-sm">
+              <canvas id="risk-chart" aria-label="Biểu đồ tròn tỷ lệ rủi ro đơn hàng" role="img"></canvas>
+            </div>
+            <div id="risk-legend" class="risk-legend" aria-label="Tóm tắt số lượng đơn theo mức rủi ro"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Khối Phát Thông báo PR / Re-marketing (Phải) -->
+      <div class="panel promo-panel">
+        <div class="panel-header">
+          <div>
+            <h2>Phát Chiến dịch PR &amp; Re-marketing</h2>
+            <p class="panel-subtitle">Gửi popup ưu đãi sang khung Chat B2C và tự động kích hoạt mã giảm giá</p>
+          </div>
+        </div>
+
+        <div class="promo-presets" aria-label="Mẫu chiến dịch nhanh">
+          <button
+            type="button"
+            class="chip preset-chip"
+            data-title="Flash Sale Tri Ân Khách MoMo"
+            data-code="MOMO20"
+            data-content="Giảm 20% cho đơn hàng đặt hôm nay và thanh toán qua VietQR MoMo."
+          >
+            <span>MoMo -20%</span>
+          </button>
+          <button
+            type="button"
+            class="chip preset-chip"
+            data-title="Ưu Đãi Cuối Tuần Toàn Shop"
+            data-code="SALE15"
+            data-content="Giảm 15% cho mọi đơn hàng thời trang trong hôm nay."
+          >
+            <span>Toàn shop -15%</span>
+          </button>
+          <button
+            type="button"
+            class="chip preset-chip"
+            data-title="Quà Tặng Khách VIP Thân Thiết"
+            data-code="VIP25"
+            data-content="Tặng mã giảm 25% khi thanh toán qua MoMo cho khách hàng thân thiết."
+          >
+            <span>VIP MoMo -25%</span>
+          </button>
+        </div>
+
+        <form id="promo-form" class="promo-form" novalidate>
+          <div class="form-row-2">
+            <div class="field">
+              <label for="promo-title-input">Tiêu đề chiến dịch</label>
+              <input
+                id="promo-title-input"
+                type="text"
+                value="Flash Sale Tri Ân Khách MoMo"
+                placeholder="VD: Flash Sale Cuối Tuần"
+                required
+              />
+            </div>
+
+            <div class="field">
+              <label for="promo-code-input">Mã giảm giá</label>
+              <input
+                id="promo-code-input"
+                type="text"
+                value="MOMO20"
+                placeholder="VD: MOMO20"
+              />
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="promo-target-select">Khách hàng nhận thông báo</label>
+            <div class="select-wrap">
+              <select id="promo-target-select">
+                <option value="">Tất cả khách hàng đang mở khung Chat</option>
+              </select>
+              <svg class="icon icon-xs select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="promo-content-input">Nội dung khuyến mãi (ghi % để hệ thống tự áp mức giảm)</label>
+            <textarea
+              id="promo-content-input"
+              rows="2"
+              placeholder="VD: Giảm 20% cho đơn thanh toán qua VietQR MoMo..."
+              required
+            >Giảm 20% cho đơn hàng đặt hôm nay và thanh toán qua VietQR MoMo.</textarea>
+          </div>
+
+          <button id="btn-broadcast" type="submit" class="btn-primary-gradient">
+            <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3.714 3.048a.498.498 0 0 0-.683.627l2.843 7.627a2 2 0 0 1 0 1.396l-2.842 7.627a.498.498 0 0 0 .682.627l18-8.5a.5.5 0 0 0 0-.904z" />
+              <path d="M6 12h16" />
+            </svg>
+            <span>Phát thông báo PR sang Chat B2C</span>
+          </button>
+
+          <div id="promo-feedback" class="feedback-box hidden" role="status" aria-live="polite"></div>
+        </form>
+      </div>
+    </section>
+
+    <!-- Hàng 3: Cảnh báo Đối soát Tài chính & Bảng Tồn kho Thực tế -->
+    <section class="ops-mid-grid" aria-label="Đối soát giao dịch lệch số và quản lý tồn kho">
+      <!-- Bảng Đối soát Lệch số -->
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2>Đối soát Giao dịch Lệch số (Mismatch)</h2>
+            <p class="panel-subtitle">Tự động phát hiện các đơn chuyển thiếu tiền so với giá trị đơn hàng</p>
+          </div>
+          <span id="mismatch-badge" class="count-pill warn">0 giao dịch</span>
+        </div>
+
+        <div id="mismatch-empty" class="empty-state hidden">
+          <svg class="icon icon-md text-green" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="10" />
+            <path d="m9 12 2 2 4-4" />
+          </svg>
+          <span>Tất cả giao dịch thanh toán đều khớp số tiền.</span>
+        </div>
+
+        <div id="mismatch-table-wrap" class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Mã đơn</th>
+                <th>Khách hàng</th>
+                <th class="num">Cần thu</th>
+                <th class="num">Đã nhận</th>
+                <th class="num">Chênh lệch</th>
+                <th class="actions-col">Xử lý</th>
+              </tr>
+            </thead>
+            <tbody id="mismatch-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Bảng Tồn kho Thực tế -->
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2>Tồn kho Sản phẩm Thực tế</h2>
+            <p class="panel-subtitle">Tự động trừ kho khi AI chốt đơn và hoàn kho khi hủy đơn</p>
+          </div>
+          <span id="stock-badge" class="count-pill neutral">0 sản phẩm</span>
+        </div>
+
+        <div class="table-wrap table-scroll-compact">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Mã</th>
+                <th>Sản phẩm</th>
+                <th class="num">Giá bán</th>
+                <th class="num">Tồn kho</th>
+                <th>Trạng thái</th>
+              </tr>
+            </thead>
+            <tbody id="products-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Hàng 4: Bảng Theo dõi Đơn hàng & Duyệt/Từ chối Đơn Rủi ro Đỏ -->
+    <section class="panel orders-panel" aria-label="Danh sách đơn hàng và kiểm soát rủi ro">
+      <div class="panel-header orders-header">
+        <div>
+          <h2>Danh sách Đơn hàng &amp; Chống Bom hàng ML</h2>
+          <p class="panel-subtitle">Đơn mới nhất hiển thị trên cùng · Kiểm tra và gọi xác nhận/từ chối các đơn gắn nhãn Đỏ (Red)</p>
+        </div>
+
+        <div class="search-wrap">
+          <label for="order-search" class="sr-only">Tìm theo mã đơn, tên hoặc SĐT khách</label>
+          <svg class="icon icon-sm search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8" />
+            <path d="m21 21-4.3-4.3" />
+          </svg>
+          <input
+            id="order-search"
+            type="search"
+            placeholder="Tìm mã đơn, tên hoặc SĐT..."
+            autocomplete="off"
+          />
+        </div>
+      </div>
+
+      <!-- Thanh lọc nhanh theo nhãn rủi ro / trạng thái -->
+      <div class="filter-bar" role="tablist" aria-label="Bộ lọc đơn hàng">
+        <button type="button" class="chip filter-chip is-active" data-filter="ALL">
+          <span>Tất cả</span>
+          <span id="count-all" class="chip-count">0</span>
+        </button>
+        <button type="button" class="chip filter-chip chip-danger" data-filter="RED_PENDING">
+          <span>Đơn Đỏ chờ duyệt</span>
+          <span id="count-red" class="chip-count">0</span>
+        </button>
+        <button type="button" class="chip filter-chip chip-warn" data-filter="MISMATCH">
+          <span>Lệch thanh toán</span>
+          <span id="count-mismatch" class="chip-count">0</span>
+        </button>
+        <button type="button" class="chip filter-chip" data-filter="PENDING">
+          <span>Chờ xử lý</span>
+          <span id="count-pending" class="chip-count">0</span>
+        </button>
+        <button type="button" class="chip filter-chip" data-filter="CONFIRMED">
+          <span>Đã duyệt / Hoàn tất</span>
+          <span id="count-confirmed" class="chip-count">0</span>
+        </button>
+        <button type="button" class="chip filter-chip" data-filter="CANCELLED">
+          <span>Đã hủy</span>
+          <span id="count-cancelled" class="chip-count">0</span>
+        </button>
+      </div>
+
+      <div class="table-wrap">
+        <table class="data-table orders-table">
+          <thead>
+            <tr>
+              <th>Mã đơn &amp; Thời gian</th>
+              <th>Khách hàng &amp; Địa chỉ</th>
+              <th>Sản phẩm</th>
+              <th class="num">Tổng tiền</th>
+              <th>Thanh toán</th>
+              <th>ML Risk Score</th>
+              <th>Trạng thái</th>
+              <th class="actions-col">Thao tác vận hành</th>
+            </tr>
+          </thead>
+          <tbody id="orders-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <!-- Toast thông báo thao tác nhanh -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="dashboard.js"></script>
+</body>
+</html>

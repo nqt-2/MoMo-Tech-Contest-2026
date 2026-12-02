@@ -7,14 +7,15 @@ import gspread
 from src.db.sheets import (
     append_customer_if_new,
     append_order,
+    find_customer,
     get_all_orders,
     get_all_products,
     next_order_id,
     update_order_payment,
+    update_order_status,
     update_product_stocks,
-    find_customer
 )
-from src.schemas import OrderCreate, PaymentUpdate
+from src.schemas import OrderCreate, PaymentUpdate, StatusUpdate
 from src.services.risk_model import predict_risks
 router = APIRouter(tags=["Orders"])
 
@@ -184,4 +185,51 @@ def update_payment(order_id: str, payload: PaymentUpdate) -> dict:
 
     target_order["paid_amount"] = payload.paid_amount
     target_order["payment_status"] = payment_status
+    return target_order
+
+@router.patch("/orders/{order_id}/status")
+def update_status(order_id: str, status: StatusUpdate) -> dict:
+    try:
+        orders = get_all_orders()
+    except (gspread.exceptions.GSpreadException, OSError) as exc:
+        raise HTTPException(status_code=503, detail="Failed to read orders from Google Sheets") from exc
+
+    target_row = None
+    target_order = None
+    for row_num, order in enumerate(orders, start=2):
+        if order["order_id"] == order_id:
+            target_row = row_num
+            target_order = order
+            break
+
+    if target_order is None or target_row is None:
+        raise HTTPException(status_code=404, detail=f"Order not found: {order_id}")
+
+    current_status = target_order["order_status"]
+    if current_status == "Cancelled" and status.order_status != "Cancelled":
+        raise HTTPException(status_code=400, detail="Cannot reopen a cancelled order")
+
+    stock_updates: list[tuple[int, int]] = []
+    if current_status != "Cancelled" and status.order_status == "Cancelled":
+        try:
+            products = get_all_products()
+        except (gspread.exceptions.GSpreadException, OSError) as exc:
+            raise HTTPException(status_code=503, detail="Failed to read products from Google Sheets") from exc
+
+        catalog = {p["product_id"]: (row_num, p) for row_num, p in enumerate(products, start=2)}
+        for item in target_order["items"]:
+            product_id = item["id"]
+            if product_id in catalog:
+                row_num, product = catalog[product_id]
+                new_stock = int(product["stock_quantity"]) + int(item["qty"])
+                stock_updates.append((row_num, new_stock))
+
+    try:
+        update_order_status(target_row, status.order_status)
+        if stock_updates:
+            update_product_stocks(stock_updates)
+    except (gspread.exceptions.GSpreadException, OSError) as exc:
+        raise HTTPException(status_code=503, detail="Failed to update order status in Google Sheets") from exc
+
+    target_order["order_status"] = status.order_status
     return target_order

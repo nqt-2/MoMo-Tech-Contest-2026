@@ -3,6 +3,6 @@
 __pycache__/
 credentials.json
 ML.md
-plan.md
 .agent/
+.agents/
 GEMINI.md

@@ -85,6 +85,12 @@ def update_order_payment(row_num: int, paid_amount: int, payment_status: str) ->
     ]
     ws_orders.batch_update(body, value_input_option="RAW")
 
+def update_order_status(row_num: int, order_status: str) -> None:
+    _, ws_orders, _ = _worksheets()
+    body = [
+        {"range": f"L{row_num}", "values": [[order_status]]}
+    ]
+    ws_orders.batch_update(body, value_input_option="RAW")
 
 def append_customer_if_new(phone: str, name: str, city: str) -> None:
     if find_customer(phone) is not None:

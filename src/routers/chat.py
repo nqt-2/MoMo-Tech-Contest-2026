@@ -73,6 +73,6 @@ def get_latest_promotion(phone: str | None = None) -> PromoMessage | None:
     """Giao diện Chatbot B2C gọi định kỳ để kiểm tra và bật popup khuyến mãi mới."""
     if LATEST_PROMO is None:
         return None
-    if LATEST_PROMO.target_phone and phone and LATEST_PROMO.target_phone != phone:
+    if LATEST_PROMO.target_phone and LATEST_PROMO.target_phone != phone:
         return None
     return LATEST_PROMO
