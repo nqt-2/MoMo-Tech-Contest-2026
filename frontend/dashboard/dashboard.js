@@ -1,4 +1,13 @@
-const API_BASE_URL = "http://127.0.0.1:8000";
+// Khi deploy AWS (Frontend trên S3 tách domain với Backend FastAPI trên EC2):
+// - Cách 1: Thay chuỗi fallback cuối (window.location.origin) thành URL Backend EC2 của bạn
+//   (VD: "http://<EC2_PUBLIC_IP>:8000" nếu mở S3 HTTP, hoặc "https://api.ten-mien.com" nếu S3/CloudFront chạy HTTPS).
+// - Cách 2: Không sửa file này, thêm <script>window.API_BASE_URL = "https://api.ten-mien.com";</script>
+//   ngay trước thẻ <script src="dashboard.js"></script> trong frontend/dashboard/index.html.
+const API_BASE_URL =
+  window.API_BASE_URL ||
+  (["127.0.0.1", "localhost", ""].includes(window.location.hostname)
+    ? "http://127.0.0.1:8000"
+    : window.location.origin);
 const POLL_INTERVAL_MS = 5000;
 
 // --- Inline SVG Icons (Lucide style — đồng bộ với frontend/customer/app.js) ---
@@ -415,10 +424,15 @@ function renderRowActions(order) {
     `);
   }
 
+  const isUnpaidMomo = order.payment_method === "MoMo" && order.payment_status !== "Paid";
+  const momoGuardAttrs = isUnpaidMomo
+    ? `disabled title="Đơn MoMo cần thanh toán đủ (Paid) trước khi duyệt hoặc hoàn tất"`
+    : "";
+
   if (status === "Pending") {
     const approveText = order.risk_score === "Red" ? "Gọi & Duyệt" : "Duyệt đơn";
     buttons.push(`
-      <button type="button" class="btn-sm btn-approve" data-action="status" data-order-id="${oid}" data-status="Confirmed">
+      <button type="button" class="btn-sm btn-approve" data-action="status" data-order-id="${oid}" data-status="Confirmed" ${momoGuardAttrs}>
         ${SVG_ICONS.check}<span>${approveText}</span>
       </button>
       <button type="button" class="btn-sm btn-reject" data-action="status" data-order-id="${oid}" data-status="Cancelled">
@@ -427,7 +441,7 @@ function renderRowActions(order) {
     `);
   } else if (status === "Confirmed") {
     buttons.push(`
-      <button type="button" class="btn-sm btn-complete" data-action="status" data-order-id="${oid}" data-status="Completed">
+      <button type="button" class="btn-sm btn-complete" data-action="status" data-order-id="${oid}" data-status="Completed" ${momoGuardAttrs}>
         ${SVG_ICONS.check}<span>Hoàn tất</span>
       </button>
       <button type="button" class="btn-sm btn-reject" data-action="status" data-order-id="${oid}" data-status="Cancelled">

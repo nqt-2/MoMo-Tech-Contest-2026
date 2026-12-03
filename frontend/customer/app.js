@@ -1,4 +1,13 @@
-const API_BASE_URL = "http://127.0.0.1:8000";
+// Khi deploy AWS (Frontend trên S3 tách domain với Backend FastAPI trên EC2):
+// - Cách 1: Thay chuỗi fallback cuối (window.location.origin) thành URL Backend EC2 của bạn
+//   (VD: "http://<EC2_PUBLIC_IP>:8000" nếu mở S3 HTTP, hoặc "https://api.ten-mien.com" nếu S3/CloudFront chạy HTTPS).
+// - Cách 2: Không sửa file này, thêm <script>window.API_BASE_URL = "https://api.ten-mien.com";</script>
+//   ngay trước thẻ <script src="app.js"></script> trong frontend/customer/index.html.
+const API_BASE_URL =
+  window.API_BASE_URL ||
+  (["127.0.0.1", "localhost", ""].includes(window.location.hostname)
+    ? "http://127.0.0.1:8000"
+    : window.location.origin);
 
 const SESSION_STORAGE_KEY = "momo_b2c_session_id";
 const PROMO_POLL_INTERVAL_MS = 4000;

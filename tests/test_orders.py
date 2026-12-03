@@ -655,6 +655,108 @@ def test_recipient_name_override_and_chat_context() -> None:
         reset_session("sess_ctx")
 
 
+def test_sheets_cache_status_guards_and_write_rollback() -> None:
+    from unittest.mock import MagicMock
+    import src.db.sheets as sheets_db
+
+    # 1. Cache 4s: đọc liên tiếp không gọi lại Google Sheets, ghi dữ liệu tự xóa cache
+    ws_products = MagicMock()
+    ws_products.get_all_records.return_value = [
+        {"product_id": "P001", "product_name": "Áo Thun", "price": "220000", "stock_quantity": "10"}
+    ]
+    sheets_db._CACHE.clear()
+    try:
+        with patch("src.db.sheets._worksheets", return_value=(ws_products, MagicMock(), MagicMock())):
+            first_read = sheets_db.get_all_products()
+            first_read[0]["stock_quantity"] = 999  # mutate bản trả về không làm bẩn cache
+            second_read = sheets_db.get_all_products()
+            assert ws_products.get_all_records.call_count == 1
+            assert second_read[0]["stock_quantity"] == 10
+
+            sheets_db.update_product_stocks([(2, 8)])
+            ws_products.get_all_records.return_value = [
+                {"product_id": "P001", "product_name": "Áo Thun", "price": "220000", "stock_quantity": "8"}
+            ]
+            third_read = sheets_db.get_all_products()
+            assert ws_products.get_all_records.call_count == 2
+            assert third_read[0]["stock_quantity"] == 8
+    finally:
+        sheets_db._CACHE.clear()
+
+    # 2. Chặn duyệt / hoàn tất đơn MoMo chưa Paid, và chặn mở ngược Completed -> Confirmed
+    status_orders = [
+        {
+            "order_id": "ORD_MOMO_UNPAID",
+            "timestamp": "2026-12-03 11:00:00",
+            "customer_phone": "0901111111",
+            "items": [{"id": "P001", "qty": 1}],
+            "delivery_city": "TP.HCM",
+            "delivery_address": "123 Q1",
+            "total_quantity": 1,
+            "total_amount": 220000,
+            "paid_amount": 0,
+            "payment_method": "MoMo",
+            "payment_status": "Pending",
+            "order_status": "Pending",
+            "risk_score": "Green",
+        },
+        {
+            "order_id": "ORD_MOMO_DONE",
+            "timestamp": "2026-12-03 11:05:00",
+            "customer_phone": "0901111111",
+            "items": [{"id": "P001", "qty": 1}],
+            "delivery_city": "TP.HCM",
+            "delivery_address": "123 Q1",
+            "total_quantity": 1,
+            "total_amount": 220000,
+            "paid_amount": 220000,
+            "payment_method": "MoMo",
+            "payment_status": "Paid",
+            "order_status": "Completed",
+            "risk_score": "Green",
+        },
+    ]
+    with (
+        patch("src.routers.orders.get_all_orders", return_value=status_orders),
+        patch("src.routers.orders.update_order_status"),
+    ):
+        assert client.patch("/orders/ORD_MOMO_UNPAID/status", json={"order_status": "Confirmed"}).status_code == 400
+        assert client.patch("/orders/ORD_MOMO_UNPAID/status", json={"order_status": "Completed"}).status_code == 400
+        assert client.patch("/orders/ORD_MOMO_DONE/status", json={"order_status": "Confirmed"}).status_code == 400
+
+    # 3. Rollback tồn kho khi append_order lỗi & không fail đơn mới nếu append_customer_if_new lỗi
+    stock_calls: list[list[tuple[int, int]]] = []
+    order_payload = {
+        "customer_phone": "0919888777",
+        "customer_name": "Khách Mới",
+        "delivery_city": "TP.HCM",
+        "delivery_address": "10 Lê Lợi",
+        "payment_method": "COD",
+        "items": [{"product_id": "P001", "qty": 2}],
+    }
+    with (
+        patch("src.routers.orders.get_all_products", return_value=[dict(FAKE_PRODUCTS[0])]),
+        patch("src.routers.orders.find_customer", return_value=None),
+        patch("src.routers.orders.next_order_id", return_value="ORD_RB_001"),
+        patch("src.routers.orders.update_product_stocks", side_effect=lambda u: stock_calls.append(u)),
+        patch("src.routers.orders.append_order", side_effect=OSError("Sheets timeout")),
+    ):
+        res_fail = client.post("/orders", json=order_payload)
+        assert res_fail.status_code == 503
+        assert stock_calls == [[(2, 8)], [(2, 10)]]
+
+    with (
+        patch("src.routers.orders.get_all_products", return_value=[dict(FAKE_PRODUCTS[0])]),
+        patch("src.routers.orders.find_customer", return_value=None),
+        patch("src.routers.orders.next_order_id", return_value="ORD_RB_002"),
+        patch("src.routers.orders.update_product_stocks"),
+        patch("src.routers.orders.append_order"),
+        patch("src.routers.orders.append_customer_if_new", side_effect=OSError("Customers tab timeout")),
+    ):
+        res_ok = client.post("/orders", json=order_payload)
+        assert res_ok.status_code == 201
+
+
 def run_checks() -> None:
     saved_orders: list[dict] = []
     payment_updates: list[tuple[int, int, str]] = []
@@ -715,6 +817,7 @@ def run_checks() -> None:
     test_bugs_7_8_9_10()
     test_promo_expiry_clear_and_momo_revoke()
     test_recipient_name_override_and_chat_context()
+    test_sheets_cache_status_guards_and_write_rollback()
 
     print("ALL CHECKS PASSED")
 

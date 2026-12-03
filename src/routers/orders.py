@@ -137,6 +137,7 @@ def create_order(order: OrderCreate) -> dict:
 
         order_items = []
         stock_updates: list[tuple[int, int]] = []
+        rollback_stocks: list[tuple[int, int]] = []
         total_quantity = 0
         subtotal_amount = 0
 
@@ -160,6 +161,7 @@ def create_order(order: OrderCreate) -> dict:
                 "price": price,
             })
             stock_updates.append((row_num, stock - qty))
+            rollback_stocks.append((row_num, stock))
             total_quantity += qty
             subtotal_amount += price * qty
 
@@ -197,6 +199,7 @@ def create_order(order: OrderCreate) -> dict:
             order_time=now
         )
 
+        stocks_deducted = False
         try:
             order_id = next_order_id(now.strftime("%Y%m%d"))
             order_row = {
@@ -215,11 +218,22 @@ def create_order(order: OrderCreate) -> dict:
                 "risk_score": risk_score,
                 "recipient_name": recipient_name,
             }
-            append_order(order_row)
             update_product_stocks(stock_updates)
-            append_customer_if_new(order.customer_phone, recipient_name, order.delivery_city)
+            stocks_deducted = True
+            append_order(order_row)
         except (gspread.exceptions.GSpreadException, OSError) as exc:
+            if stocks_deducted:
+                try:
+                    update_product_stocks(rollback_stocks)
+                except (gspread.exceptions.GSpreadException, OSError):
+                    pass
             raise HTTPException(status_code=503, detail="Failed to save order to Google Sheets") from exc
+
+        if customer is None:
+            try:
+                append_customer_if_new(order.customer_phone, recipient_name, order.delivery_city)
+            except (gspread.exceptions.GSpreadException, OSError):
+                pass
 
     return {
         "order_id": order_id,
@@ -306,6 +320,17 @@ def update_status(order_id: str, status: StatusUpdate) -> dict:
         current_status = target_order["order_status"]
         if current_status == "Cancelled" and status.order_status != "Cancelled":
             raise HTTPException(status_code=400, detail="Cannot reopen a cancelled order")
+        if current_status == "Completed" and status.order_status == "Confirmed":
+            raise HTTPException(status_code=400, detail="Cannot revert a completed order to Confirmed")
+        if (
+            target_order["payment_method"] == "MoMo"
+            and status.order_status in ("Confirmed", "Completed")
+            and target_order["payment_status"] != "Paid"
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="MoMo order must be Paid before confirming or completing",
+            )
 
         stock_updates: list[tuple[int, int]] = []
         if current_status != "Cancelled" and status.order_status == "Cancelled":
