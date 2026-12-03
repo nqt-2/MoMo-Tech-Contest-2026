@@ -10,16 +10,17 @@ KẾ HOẠCH KỸ THUẬT: TRỢ LÝ VẬN HÀNH & BÁN HÀNG AGENTIC AI
 
 2. THIẾT KẾ TÍNH NĂNG CỐT LÕI
 A. Giao diện Khách hàng (B2C - Khung Chatbot)
-- Tư vấn: Trò chuyện tự nhiên, giải đáp thắc mắc về sản phẩm cho khách hàng.
-- PR & Re-marketing: Gửi thông báo/tin nhắn cho khách hàng cũ (mã giảm giá, sản phẩm mới, sale...) thông qua trigger từ phía người bán.
-- Truy vấn tồn kho thực tế: AI tự động gọi hàm (Function Calling) kiểm tra vào Google Sheets để báo cáo số lượng thực, gợi ý sản phẩm thay thế nếu hết hàng.
-- Tạo đơn hàng tự động: Gọi hàm ghi nhận thông tin khách hàng và sản phẩm xuống Sheets ở trạng thái chờ (Pending).
-- Tích hợp thanh toán MoMo: Trợ lý sinh mã VietQR động chứa sẵn số tiền và mã đơn hàng, yêu cầu khách quét để hoàn tất thanh toán.
+- Tư vấn: Trò chuyện tự nhiên, giải đáp thắc mắc về sản phẩm cho khách hàng. [x]
+- PR & Re-marketing: Gửi thông báo/tin nhắn cho khách hàng cũ (mã giảm giá, sản phẩm mới, sale...) thông qua trigger từ phía người bán. -> Gửi qua zalo  (API/bot)
+- Truy vấn tồn kho thực tế: AI tự động gọi hàm (Function Calling) kiểm tra vào Google Sheets để báo cáo số lượng thực, gợi ý sản phẩm thay thế nếu hết hàng. [x]
+- Tạo đơn hàng tự động: Gọi hàm ghi nhận thông tin khách hàng và sản phẩm xuống Sheets ở trạng thái chờ (Pending). [x]
+- Tích hợp thanh toán MoMo: Trợ lý sinh mã VietQR động chứa sẵn số tiền và mã đơn hàng, yêu cầu khách quét để hoàn tất thanh toán. -> Hủy đơn giữa chừng
+- Đăng ký/Đăng nhập admin + demo 4 khách (sdt + mk)
 
 B. Dashboard Vận hành (B2B - Không gian làm việc của Người bán)
-- Theo dõi đơn hàng: Bảng điều khiển tự động tải lại dữ liệu, trừ lùi tồn kho ngay khi AI chốt đơn thành công với khách.
-- Chống lừa đảo & Bom hàng: Phân tích dữ liệu người dùng bằng Machine Learning (Scikit-learn) và gán nhãn rủi ro (Risk Score: Xanh/Vàng/Đỏ) cho từng đơn hàng mới. Đưa ra cảnh báo để người bán từ chối hoặc gọi xác nhận các đơn màu Đỏ.
-- Đối soát tài chính: Tổng hợp tự động số tiền chờ xử lý, số tiền đã khớp lệnh qua cổng thanh toán và báo cáo các giao dịch có dấu hiệu lệch số.
+- Theo dõi đơn hàng: Bảng điều khiển tự động tải lại dữ liệu, trừ lùi tồn kho ngay khi AI chốt đơn thành công với khách. -> Sửa: Làm mới, Khớp đủ tiền
+- Chống lừa đảo & Bom hàng: Phân tích dữ liệu người dùng bằng Machine Learning (Scikit-learn) và gán nhãn rủi ro (Risk Score: Xanh/Vàng/Đỏ) cho từng đơn hàng mới. Đưa ra cảnh báo để người bán từ chối hoặc gọi xác nhận các đơn màu Đỏ. [x]
+- Đối soát tài chính: Tổng hợp tự động số tiền chờ xử lý, số tiền đã khớp lệnh qua cổng thanh toán và báo cáo các giao dịch có dấu hiệu lệch số. [x]
 
 3. Codebase Structure
 MOMO/
