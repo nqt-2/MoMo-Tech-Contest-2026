@@ -284,8 +284,14 @@ function renderMismatchTable(mismatchOrders) {
   mismatchTableWrapEl.classList.remove("hidden");
 
   mismatchTbodyEl.innerHTML = mismatchOrders
-    .map(
-      (o) => `
+    .map((o) => {
+      const overpaid = Number(o.overpaid || 0);
+      const diffCell =
+        overpaid > 0
+          ? `<td class="num text-warn"><strong>+${formatVND(overpaid)} (Dư)</strong></td>`
+          : `<td class="num text-danger"><strong>-${formatVND(o.shortfall)}</strong></td>`;
+
+      return `
       <tr>
         <td>
           <div class="cell-primary">${escapeHtml(o.order_id)}</div>
@@ -297,7 +303,7 @@ function renderMismatchTable(mismatchOrders) {
         </td>
         <td class="num cell-primary">${formatVND(o.total_amount)}</td>
         <td class="num">${formatVND(o.paid_amount)}</td>
-        <td class="num text-danger"><strong>-${formatVND(o.shortfall)}</strong></td>
+        ${diffCell}
         <td class="actions-col">
           <button
             type="button"
@@ -311,8 +317,8 @@ function renderMismatchTable(mismatchOrders) {
           </button>
         </td>
       </tr>
-    `
-    )
+    `;
+    })
     .join("");
 }
 
@@ -352,7 +358,7 @@ function updateFilterCounts(orders) {
     (o) => o.risk_score === "Red" && o.order_status === "Pending"
   ).length;
   document.getElementById("count-mismatch").textContent = orders.filter(
-    (o) => o.payment_status === "Mismatch"
+    (o) => o.payment_status === "Mismatch" && o.order_status !== "Cancelled"
   ).length;
   document.getElementById("count-pending").textContent = orders.filter(
     (o) => o.order_status === "Pending"
@@ -370,7 +376,7 @@ function matchesActiveFilter(order) {
     return order.risk_score === "Red" && order.order_status === "Pending";
   }
   if (activeFilter === "MISMATCH") {
-    return order.payment_status === "Mismatch";
+    return order.payment_status === "Mismatch" && order.order_status !== "Cancelled";
   }
   if (activeFilter === "PENDING") {
     return order.order_status === "Pending";
@@ -389,7 +395,7 @@ function renderRowActions(order) {
   const status = String(order.order_status || "Pending");
   const buttons = [];
 
-  if (order.payment_status === "Mismatch") {
+  if (order.payment_status === "Mismatch" && status !== "Cancelled") {
     buttons.push(`
       <button type="button" class="btn-sm btn-reconcile" data-action="reconcile" data-order-id="${oid}" data-amount="${Number(order.total_amount)}">
         ${SVG_ICONS.check}<span>Khớp tiền</span>

@@ -200,7 +200,10 @@ function appendVietQRCard(vietqr, orderSummary = null) {
   row.appendChild(avatar);
 
   const expectedAmount = Number(vietqr.amount);
-  const shortAmount = Math.max(1000, expectedAmount - 50000);
+  const shortAmount =
+    expectedAmount > 50000
+      ? expectedAmount - 50000
+      : Math.max(1, Math.floor(expectedAmount / 2));
 
   let itemsSummaryHtml = "";
   if (orderSummary && Array.isArray(orderSummary.items) && orderSummary.items.length > 0) {
@@ -481,6 +484,7 @@ async function simulatePayment(
 
   const isExact = Number(paidAmount) === Number(expectedAmount);
   const diffAmount = Math.abs(Number(expectedAmount) - Number(paidAmount));
+  let isOrderPaid = false;
 
   try {
     const res = await fetch(
@@ -495,6 +499,7 @@ async function simulatePayment(
     if (res.status === 404 || res.status === 405) {
       statusBox.className = `payment-status-box ${isExact ? "paid" : "mismatch"}`;
       if (isExact) {
+        isOrderPaid = true;
         clearInterval(timerId);
         activeQrTimers.delete(timerId);
         timerEl.innerHTML = `${SVG_ICONS.check}<span>Đã thanh toán (Demo)</span>`;
@@ -516,6 +521,7 @@ async function simulatePayment(
 
     statusBox.className = `payment-status-box ${isPaid ? "paid" : "mismatch"}`;
     if (isPaid) {
+      isOrderPaid = true;
       clearInterval(timerId);
       activeQrTimers.delete(timerId);
       timerEl.innerHTML = `${SVG_ICONS.check}<span>Đã thanh toán</span>`;
@@ -527,9 +533,11 @@ async function simulatePayment(
     statusBox.className = "payment-status-box error";
     statusBox.textContent = `Không thể gọi API đối soát: ${err.message}`;
   } finally {
-    buttons.forEach((btn) => {
-      btn.disabled = false;
-    });
+    if (!isOrderPaid) {
+      buttons.forEach((btn) => {
+        btn.disabled = false;
+      });
+    }
     scrollToBottom();
   }
 }

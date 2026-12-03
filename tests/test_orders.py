@@ -278,6 +278,115 @@ def test_zero_amount_momo_and_no_duplicate_tool_order() -> None:
     assert len(tool_orders) == 1
 
 
+def test_bugs_7_8_9_10() -> None:
+    from datetime import datetime
+    from src.services.risk_model import extract_features
+
+    # Bug 7: Đơn đã Paid hoặc đã Cancelled không được bị sửa ngược về Mismatch
+    locked_orders = [
+        {
+            "order_id": "ORD_PAID",
+            "timestamp": "2026-12-03 10:00:00",
+            "customer_phone": "0901111111",
+            "items": [],
+            "delivery_city": "TP.HCM",
+            "delivery_address": "123 Q1",
+            "total_quantity": 1,
+            "total_amount": 220000,
+            "paid_amount": 220000,
+            "payment_method": "MoMo",
+            "payment_status": "Paid",
+            "order_status": "Confirmed",
+            "risk_score": "Green",
+        },
+        {
+            "order_id": "ORD_CANCELLED_MISMATCH",
+            "timestamp": "2026-12-03 10:05:00",
+            "customer_phone": "0901111111",
+            "items": [],
+            "delivery_city": "TP.HCM",
+            "delivery_address": "123 Q1",
+            "total_quantity": 1,
+            "total_amount": 220000,
+            "paid_amount": 170000,
+            "payment_method": "MoMo",
+            "payment_status": "Mismatch",
+            "order_status": "Cancelled",
+            "risk_score": "Green",
+        },
+        {
+            "order_id": "ORD_OVERPAID",
+            "timestamp": "2026-12-03 10:10:00",
+            "customer_phone": "0901111111",
+            "items": [],
+            "delivery_city": "TP.HCM",
+            "delivery_address": "123 Q1",
+            "total_quantity": 1,
+            "total_amount": 220000,
+            "paid_amount": 250000,
+            "payment_method": "MoMo",
+            "payment_status": "Mismatch",
+            "order_status": "Pending",
+            "risk_score": "Green",
+        },
+        # Bug 9: Dòng rỗng / dữ liệu thiếu từ Google Sheets không làm sập Dashboard 500
+        {
+            "order_id": "ORD_BLANK_NUMS",
+            "timestamp": "2026-12-03 10:15:00",
+            "customer_phone": "",
+            "items": [],
+            "delivery_city": "",
+            "delivery_address": "",
+            "total_quantity": "",
+            "total_amount": "",
+            "paid_amount": "",
+            "payment_method": "COD",
+            "payment_status": "Pending",
+            "order_status": "Pending",
+            "risk_score": "Green",
+        },
+    ]
+
+    with (
+        patch("src.routers.orders.get_all_orders", return_value=locked_orders),
+        patch("src.routers.orders.update_order_payment"),
+    ):
+        res_downgrade = client.patch("/orders/ORD_PAID/payment", json={"paid_amount": 170000})
+        assert res_downgrade.status_code == 400
+        res_pay_cancelled = client.patch("/orders/ORD_CANCELLED_MISMATCH/payment", json={"paid_amount": 220000})
+        assert res_pay_cancelled.status_code == 400
+
+    # Bug 8 & Bug 9: Dashboard bỏ qua Mismatch đã Cancelled, tính đúng overpaid & biểu đồ khớp paid_revenue
+    with (
+        patch("src.routers.dashboard.get_all_orders", return_value=locked_orders),
+        patch("src.routers.dashboard.get_all_products", return_value=[]),
+        patch("src.routers.dashboard.get_all_customers", return_value=[]),
+    ):
+        dash = client.get("/dashboard/summary")
+        assert dash.status_code == 200
+        body = dash.json()
+        assert [m["order_id"] for m in body["mismatch_orders"]] == ["ORD_OVERPAID"]
+        assert body["mismatch_orders"][0]["overpaid"] == 30000
+        assert body["charts"]["revenue_by_date"][0]["revenue"] == body["kpis"]["paid_revenue"] == 220000
+
+    # Bug 9: Endpoint đọc trả 503 thay vì 500 khi mất kết nối Google Sheets
+    with patch("src.main.get_all_products", side_effect=OSError("Missing credentials.json")):
+        assert client.get("/products").status_code == 503
+    with patch("src.routers.orders.get_all_orders", side_effect=OSError("Missing credentials.json")):
+        assert client.get("/orders").status_code == 503
+
+    # Bug 10: Đồng nghĩa tỉnh/thành ("TP.HCM" vs "Hồ Chí Minh" / "Sài Gòn") -> is_different_city == 0
+    feat = extract_features(
+        "COD",
+        "TP Hồ Chí Minh",
+        400000,
+        1,
+        FAKE_CUSTOMERS["0901111111"],
+        datetime(2026, 12, 3, 14, 0),
+    )
+    assert feat["is_different_city"] == 0
+
+
 def run_checks() -> None:
     saved_orders: list[dict] = []
     payment_updates: list[tuple[int, int, str]] = []
@@ -335,6 +444,7 @@ def run_checks() -> None:
 
     test_concurrent_orders_no_oversell()
     test_zero_amount_momo_and_no_duplicate_tool_order()
+    test_bugs_7_8_9_10()
 
     print("ALL CHECKS PASSED")
 

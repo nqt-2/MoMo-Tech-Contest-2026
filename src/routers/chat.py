@@ -1,5 +1,6 @@
 from datetime import datetime
 from fastapi import APIRouter, HTTPException
+import gspread
 from pydantic import BaseModel
 
 from src.db.sheets import get_all_orders, get_all_products
@@ -48,7 +49,10 @@ def post_reset_chat(session_id: str) -> dict:
 @router.get("/chat/mock-state")
 def get_mock_state() -> dict:
     """API tiện ích để kiểm tra tồn kho và các đơn hàng hiện tại trên Google Sheets."""
-    return {"products": get_all_products(), "orders": get_all_orders()}
+    try:
+        return {"products": get_all_products(), "orders": get_all_orders()}
+    except (gspread.exceptions.GSpreadException, OSError) as exc:
+        raise HTTPException(status_code=503, detail="Failed to read data from Google Sheets") from exc
 
 
 @router.post("/promotions/broadcast", response_model=PromoMessage)

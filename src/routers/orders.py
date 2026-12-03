@@ -12,6 +12,7 @@ from src.db.sheets import (
     get_all_orders,
     get_all_products,
     next_order_id,
+    safe_int,
     update_customer_stats,
     update_order_payment,
     update_order_status,
@@ -52,7 +53,10 @@ def register_promo_discount(code: str | None, content: str) -> None:
 
 @router.get("/orders")
 def get_orders() -> list[dict]:
-    return get_all_orders()
+    try:
+        return get_all_orders()
+    except (gspread.exceptions.GSpreadException, OSError) as exc:
+        raise HTTPException(status_code=503, detail="Failed to read orders from Google Sheets") from exc
 
 
 @router.post("/orders", status_code=201)
@@ -67,7 +71,7 @@ def create_order(order: OrderCreate) -> dict:
         except (gspread.exceptions.GSpreadException, OSError) as exc:
             raise HTTPException(status_code=503, detail="Failed to read products from Google Sheets") from exc
 
-        catalog = {p["product_id"]: (row_num, p) for row_num, p in enumerate(products, start=2)}
+        catalog = {p["product_id"]: (p.get("_row_num", idx), p) for idx, p in enumerate(products, start=2)}
 
         order_items = []
         stock_updates: list[tuple[int, int]] = []
@@ -79,14 +83,14 @@ def create_order(order: OrderCreate) -> dict:
                 raise HTTPException(status_code=404, detail=f"Product not found: {product_id}")
 
             row_num, product = catalog[product_id]
-            stock = int(product["stock_quantity"])
+            stock = safe_int(product.get("stock_quantity"))
             if qty > stock:
                 raise HTTPException(
                     status_code=400,
                     detail=f"Not enough stock for {product_id} ({product['product_name']}): requested {qty}, available {stock}",
                 )
 
-            price = int(product["price"])
+            price = safe_int(product.get("price"))
             order_items.append({
                 "id": product_id,
                 "name": product["product_name"],
@@ -181,16 +185,21 @@ def update_payment(order_id: str, payload: PaymentUpdate) -> dict:
 
         target_row = None
         target_order = None
-        for row_num, order in enumerate(orders, start=2):
+        for idx, order in enumerate(orders, start=2):
             if order["order_id"] == order_id:
-                target_row = row_num
+                target_row = order.get("_row_num", idx)
                 target_order = order
                 break
 
         if target_order is None or target_row is None:
             raise HTTPException(status_code=404, detail=f"Order not found: {order_id}")
 
-        total_amount = int(target_order["total_amount"])
+        if target_order["order_status"] == "Cancelled":
+            raise HTTPException(status_code=400, detail="Cannot update payment for a cancelled order")
+        if target_order["payment_status"] == "Paid":
+            raise HTTPException(status_code=400, detail="Order is already paid")
+
+        total_amount = safe_int(target_order.get("total_amount"))
         if payload.paid_amount == 0:
             payment_status = "Pending"
         elif payload.paid_amount == total_amount:
@@ -217,9 +226,9 @@ def update_status(order_id: str, status: StatusUpdate) -> dict:
 
         target_row = None
         target_order = None
-        for row_num, order in enumerate(orders, start=2):
+        for idx, order in enumerate(orders, start=2):
             if order["order_id"] == order_id:
-                target_row = row_num
+                target_row = order.get("_row_num", idx)
                 target_order = order
                 break
 
@@ -237,15 +246,15 @@ def update_status(order_id: str, status: StatusUpdate) -> dict:
             except (gspread.exceptions.GSpreadException, OSError) as exc:
                 raise HTTPException(status_code=503, detail="Failed to read products from Google Sheets") from exc
 
-            catalog = {p["product_id"]: (row_num, p) for row_num, p in enumerate(products, start=2)}
+            catalog = {p["product_id"]: (p.get("_row_num", idx), p) for idx, p in enumerate(products, start=2)}
             for item in target_order["items"]:
                 product_id = item["id"]
                 if product_id in catalog:
                     row_num, product = catalog[product_id]
-                    new_stock = int(product["stock_quantity"]) + int(item["qty"])
+                    new_stock = safe_int(product.get("stock_quantity")) + safe_int(item.get("qty"))
                     stock_updates.append((row_num, new_stock))
 
-        total_amount = int(target_order["total_amount"])
+        total_amount = safe_int(target_order.get("total_amount"))
         try:
             update_order_status(target_row, status.order_status)
 
@@ -263,9 +272,9 @@ def update_status(order_id: str, status: StatusUpdate) -> dict:
                 phone = str(target_order["customer_phone"])
                 customer = find_customer(phone)
                 if customer is not None:
-                    success = int(customer["total_successful_orders"])
-                    cancelled = int(customer["total_cancelled_orders"])
-                    old_total = int(customer["average_order_value"]) * (success + cancelled)
+                    success = safe_int(customer.get("total_successful_orders"))
+                    cancelled = safe_int(customer.get("total_cancelled_orders"))
+                    old_total = safe_int(customer.get("average_order_value")) * (success + cancelled)
 
                     if current_status == "Completed":
                         success = max(0, success - 1)
