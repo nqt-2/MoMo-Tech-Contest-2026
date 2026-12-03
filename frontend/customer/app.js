@@ -11,6 +11,8 @@ const chatInputEl = document.getElementById("chat-input");
 const btnSendEl = document.getElementById("btn-send");
 const personaSelectEl = document.getElementById("persona-select");
 const btnResetEl = document.getElementById("btn-reset");
+const statusDotEl = document.getElementById("status-dot");
+const statusTextEl = document.getElementById("status-text");
 
 const promoBannerEl = document.getElementById("promo-banner");
 const promoTitleEl = document.getElementById("promo-title");
@@ -89,6 +91,30 @@ function formatBotText(rawText) {
 
 function scrollToBottom() {
   chatMessagesEl.scrollTop = chatMessagesEl.scrollHeight;
+}
+
+function setControlsDisabled(disabled) {
+  chatInputEl.disabled = disabled;
+  btnSendEl.disabled = disabled;
+  if (btnResetEl) btnResetEl.disabled = disabled;
+  if (personaSelectEl) personaSelectEl.disabled = disabled;
+}
+
+function setBackendOnlineState(isOnline) {
+  if (!statusDotEl || !statusTextEl) return;
+  statusDotEl.classList.toggle("is-offline", !isOnline);
+  statusTextEl.textContent = isOnline
+    ? "Trợ lý AI trực tuyến · Tra cứu kho thực tế"
+    : "Mất kết nối Backend · Kiểm tra cổng 8000";
+}
+
+function appendSystemNotice(text) {
+  const notice = document.createElement("div");
+  notice.className = "system-divider";
+  notice.setAttribute("role", "status");
+  notice.innerHTML = `${SVG_ICONS.check}<span>${escapeHtml(text)}</span>`;
+  chatMessagesEl.appendChild(notice);
+  scrollToBottom();
 }
 
 async function copyTextToClipboard(text, buttonEl) {
@@ -206,15 +232,16 @@ function revokeQrCard(orderId, reasonText = "Đơn hàng đã hủy · Mã VietQ
 }
 
 async function notifyAiOrderExpired(orderId) {
+  const originSession = sessionId;
   const fallbackMsg = `Mã VietQR của đơn **${orderId}** đã hết hạn sau 5 phút nên em đã thu hồi đơn và hoàn lại kho ạ. Anh/chị nhắn lại giúp em nếu muốn tạo mã mới hoặc đổi sang sản phẩm khác nhé!`;
-  if (isSending) {
-    appendMessage("bot", fallbackMsg);
-    return;
+
+  while (isSending) {
+    await new Promise((resolve) => setTimeout(resolve, 150));
   }
+  if (sessionId !== originSession) return;
 
   isSending = true;
-  chatInputEl.disabled = true;
-  btnSendEl.disabled = true;
+  setControlsDisabled(true);
   appendTypingIndicator();
 
   const selectedPhone = personaSelectEl.value || null;
@@ -231,17 +258,18 @@ async function notifyAiOrderExpired(orderId) {
     const data = await res.json().catch(() => ({}));
     removeTypingIndicator();
     if (res.ok && data.reply) {
+      setBackendOnlineState(true);
       appendMessage("bot", data.reply);
     } else {
       appendMessage("bot", fallbackMsg);
     }
   } catch {
+    setBackendOnlineState(false);
     removeTypingIndicator();
     appendMessage("bot", fallbackMsg);
   } finally {
     isSending = false;
-    chatInputEl.disabled = false;
-    btnSendEl.disabled = false;
+    setControlsDisabled(false);
   }
 }
 
@@ -652,7 +680,31 @@ async function simulatePayment(
 
     if (!res.ok) {
       const errData = await res.json().catch(() => ({}));
-      throw new Error(errData.detail || `HTTP ${res.status}`);
+      const detail = String(errData.detail || "");
+      const loweredDetail = detail.toLowerCase();
+
+      if (res.status === 400 && loweredDetail.includes("cancelled")) {
+        isOrderPaid = true;
+        revokeQrCard(
+          orderId,
+          "Đơn hàng đã bị cửa hàng hủy · Mã VietQR không còn hiệu lực."
+        );
+        return;
+      }
+
+      if (res.status === 400 && loweredDetail.includes("already paid")) {
+        isOrderPaid = true;
+        const reg = qrCardRegistry.get(orderId);
+        if (reg) reg.paid = true;
+        clearInterval(timerId);
+        activeQrTimers.delete(timerId);
+        timerEl.innerHTML = `${SVG_ICONS.check}<span>Đã thanh toán</span>`;
+        statusBox.className = "payment-status-box paid";
+        statusBox.innerHTML = `<strong>Đơn hàng đã thanh toán: Paid</strong><br>Cửa hàng đã xác nhận khớp đủ thanh toán cho đơn ${escapeHtml(orderId)}.`;
+        return;
+      }
+
+      throw new Error(detail || `HTTP ${res.status}`);
     }
 
     const updated = await res.json();
@@ -690,8 +742,7 @@ async function sendMessage(text) {
   if (!trimmed || isSending) return;
 
   isSending = true;
-  chatInputEl.disabled = true;
-  btnSendEl.disabled = true;
+  setControlsDisabled(true);
 
   appendMessage("user", trimmed);
   chatInputEl.value = "";
@@ -709,6 +760,7 @@ async function sendMessage(text) {
         customer_phone: selectedPhone,
       }),
     });
+    setBackendOnlineState(true);
 
     const data = await res.json().catch(() => ({}));
     removeTypingIndicator();
@@ -732,6 +784,9 @@ async function sendMessage(text) {
       appendCodOrderCard(data.order_summary);
     }
   } catch (err) {
+    if (err instanceof TypeError) {
+      setBackendOnlineState(false);
+    }
     removeTypingIndicator();
     appendMessage(
       "bot",
@@ -740,8 +795,7 @@ async function sendMessage(text) {
     );
   } finally {
     isSending = false;
-    chatInputEl.disabled = false;
-    btnSendEl.disabled = false;
+    setControlsDisabled(false);
     chatInputEl.focus();
   }
 }
@@ -780,6 +834,7 @@ async function pollLatestPromotion() {
 
   try {
     const res = await fetch(`${API_BASE_URL}/promotions/latest${query}`);
+    setBackendOnlineState(res.ok);
     if (!res.ok) return;
 
     const promo = await res.json();
@@ -797,7 +852,7 @@ async function pollLatestPromotion() {
     currentPromo = promo;
     renderPromoBanner(promo);
   } catch {
-    // Bỏ qua lỗi mạng tạm thời trong lúc polling ngầm
+    setBackendOnlineState(false);
   }
 }
 
@@ -845,8 +900,14 @@ btnUsePromoEl.addEventListener("click", () => {
   );
 });
 
-personaSelectEl.addEventListener("change", () => {
+personaSelectEl.addEventListener("change", async () => {
   lastSeenPromoId = null;
+  currentPromo = null;
+  promoBannerEl.classList.add("hidden");
+  const selectedLabel =
+    personaSelectEl.options[personaSelectEl.selectedIndex]?.text || "Khách mới";
+  await resetChat();
+  appendSystemNotice(`Đang đóng vai: ${selectedLabel}`);
   pollLatestPromotion();
 });
 

@@ -20,11 +20,18 @@ from src.services.vietqr import generate_vietqr
 
 # Lưu phiên hội thoại Gemini theo session_id và dữ liệu VietQR/Order sinh ra ở lượt chat hiện tại
 MAX_SESSIONS = 200
+_STATE_LOCK = threading.Lock()
+_CLIENT_LOCK = threading.Lock()
 SESSIONS: dict[str, Any] = {}
 SESSION_ARTIFACTS: dict[str, dict[str, Any]] = {}
 SESSION_PHONES: dict[str, str | None] = {}
 ACTIVE_MOMO_ORDERS: dict[str, str] = {}
 SESSION_LOCKS: defaultdict[str, threading.Lock] = defaultdict(threading.Lock)
+
+
+def _get_session_lock(session_id: str) -> threading.Lock:
+    with _STATE_LOCK:
+        return SESSION_LOCKS[session_id]
 
 # --- 2. System Prompt (Định hình nhân vật + Luật chống ảo giác) ---
 SYSTEM_PROMPT = """
@@ -68,11 +75,13 @@ _CLIENT: genai.Client | None = None
 def _get_client() -> genai.Client:
     global _CLIENT
     if _CLIENT is None:
-        if not GEMINI_API_KEY or GEMINI_API_KEY == "your_gemini_api_key_here":
-            raise ValueError(
-                "Chưa cấu hình GEMINI_API_KEY trong file .env. Hãy dán key thật và lưu lại nhé!"
-            )
-        _CLIENT = genai.Client(api_key=GEMINI_API_KEY)
+        with _CLIENT_LOCK:
+            if _CLIENT is None:
+                if not GEMINI_API_KEY or GEMINI_API_KEY == "your_gemini_api_key_here":
+                    raise ValueError(
+                        "Chưa cấu hình GEMINI_API_KEY trong file .env. Hãy dán key thật và lưu lại nhé!"
+                    )
+                _CLIENT = genai.Client(api_key=GEMINI_API_KEY)
     return _CLIENT
 
 
@@ -189,6 +198,18 @@ def _build_tools(session_id: str):
         except HTTPException as exc:
             return {"success": False, "error": str(exc.detail)}
 
+        # Nếu phiên hiện tại còn đơn MoMo cũ chưa thanh toán, tự thu hồi kho trước khi giữ đơn mới
+        prev_pending_id = ACTIVE_MOMO_ORDERS.get(session_id)
+        auto_cancelled_id: str | None = None
+        if prev_pending_id and prev_pending_id != order_summary["order_id"]:
+            try:
+                cancel_pending_momo_order(prev_pending_id)
+                auto_cancelled_id = prev_pending_id
+            except HTTPException:
+                pass
+            if ACTIVE_MOMO_ORDERS.get(session_id) == prev_pending_id:
+                ACTIVE_MOMO_ORDERS.pop(session_id, None)
+
         vietqr_data: VietQRData | None = None
         if order_req.payment_method == "MoMo" and order_summary["total_amount"] > 0:
             try:
@@ -203,6 +224,8 @@ def _build_tools(session_id: str):
         artifacts = SESSION_ARTIFACTS.setdefault(session_id, {})
         artifacts["order_summary"] = order_summary
         artifacts["vietqr"] = vietqr_data
+        if auto_cancelled_id:
+            artifacts["cancelled_order_id"] = auto_cancelled_id
 
         return {
             "success": True,
@@ -265,7 +288,8 @@ def chat_with_agent(
     customer_phone: str | None = None,
 ) -> ChatResponse:
     """Xử lý 1 lượt tin nhắn của khách và trả về câu trả lời kèm VietQR (nếu vừa chốt đơn)."""
-    with SESSION_LOCKS[session_id]:
+    lock = _get_session_lock(session_id)
+    with lock:
         SESSION_PHONES[session_id] = customer_phone
         # Reset artifact đầu mỗi lượt chat để mã QR cũ không bị hiện lại ở câu chat sau
         SESSION_ARTIFACTS[session_id] = {
@@ -274,18 +298,34 @@ def chat_with_agent(
             "cancelled_order_id": None,
         }
 
+        evicted_pending_oid: str | None = None
         if session_id not in SESSIONS:
-            if len(SESSIONS) >= MAX_SESSIONS:
-                oldest_id = next(iter(SESSIONS))
-                SESSIONS.pop(oldest_id, None)
-                SESSION_ARTIFACTS.pop(oldest_id, None)
-                SESSION_PHONES.pop(oldest_id, None)
-                ACTIVE_MOMO_ORDERS.pop(oldest_id, None)
-                SESSION_LOCKS.pop(oldest_id, None)
+            with _STATE_LOCK:
+                if len(SESSIONS) >= MAX_SESSIONS:
+                    victim_id = next(
+                        (
+                            cid
+                            for cid in SESSIONS
+                            if cid != session_id and not SESSION_LOCKS[cid].locked()
+                        ),
+                        None,
+                    )
+                    if victim_id is not None:
+                        SESSIONS.pop(victim_id, None)
+                        SESSION_ARTIFACTS.pop(victim_id, None)
+                        SESSION_PHONES.pop(victim_id, None)
+                        evicted_pending_oid = ACTIVE_MOMO_ORDERS.pop(victim_id, None)
+                        SESSION_LOCKS.pop(victim_id, None)
+
+            if evicted_pending_oid:
+                try:
+                    cancel_pending_momo_order(evicted_pending_oid)
+                except Exception:
+                    pass
 
             client = _get_client()
             tools = _build_tools(session_id)
-            SESSIONS[session_id] = client.chats.create(
+            chat_obj = client.chats.create(
                 model=GEMINI_MODEL,
                 config=types.GenerateContentConfig(
                     system_instruction=SYSTEM_PROMPT,
@@ -293,6 +333,8 @@ def chat_with_agent(
                     tools=tools,
                 ),
             )
+            with _STATE_LOCK:
+                SESSIONS[session_id] = chat_obj
 
         chat_session = SESSIONS[session_id]
 
@@ -352,9 +394,20 @@ def chat_with_agent(
 
 
 def reset_session(session_id: str) -> None:
-    """Xóa lịch sử chat của một session để test hoặc demo lại từ đầu."""
-    SESSIONS.pop(session_id, None)
-    SESSION_ARTIFACTS.pop(session_id, None)
-    SESSION_PHONES.pop(session_id, None)
-    ACTIVE_MOMO_ORDERS.pop(session_id, None)
-    SESSION_LOCKS.pop(session_id, None)
+    """Xóa lịch sử chat an toàn theo khóa phiên và tự thu hồi đơn MoMo chưa thanh toán (nếu có)."""
+    lock = _get_session_lock(session_id)
+    with lock:
+        pending_oid: str | None = None
+        with _STATE_LOCK:
+            SESSIONS.pop(session_id, None)
+            SESSION_ARTIFACTS.pop(session_id, None)
+            SESSION_PHONES.pop(session_id, None)
+            pending_oid = ACTIVE_MOMO_ORDERS.pop(session_id, None)
+        if pending_oid:
+            try:
+                cancel_pending_momo_order(pending_oid)
+            except Exception:
+                pass
+    with _STATE_LOCK:
+        if not lock.locked() and session_id not in SESSIONS:
+            SESSION_LOCKS.pop(session_id, None)

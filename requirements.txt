@@ -3,6 +3,8 @@ uvicorn[standard]
 python-dotenv
 gspread
 scikit-learn
+joblib
 pandas
 google-genai
 requests
+httpx
