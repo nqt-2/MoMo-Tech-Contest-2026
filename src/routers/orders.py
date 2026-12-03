@@ -24,6 +24,7 @@ router = APIRouter(tags=["Orders"])
 
 # shortcut: in-memory promo registry (mặc định rỗng, chỉ mở khi Quản lý phát PR), move to Sheets/Redis if multi-worker
 DISCOUNT_CODES: dict[str, dict] = {}
+DISCOUNT_LOCK = threading.RLock()
 # shortcut: process-level lock serializes Sheets writes, use distributed lock if running multiple workers
 ORDER_LOCK = threading.Lock()
 
@@ -44,26 +45,35 @@ def register_promo_discount(
     if not match:
         match = re.search(r"(\d+)\s*%", lowered)
 
-    if not match:
-        if normalized_code in DISCOUNT_CODES:
-            percent = int(DISCOUNT_CODES[normalized_code]["percent"])
+    with DISCOUNT_LOCK:
+        if not match:
+            if normalized_code in DISCOUNT_CODES:
+                percent = int(DISCOUNT_CODES[normalized_code]["percent"])
+            else:
+                percent = 0
         else:
-            percent = 0
-    else:
-        percent = min(int(match.group(1)), 99)
+            percent = min(int(match.group(1)), 99)
 
-    is_momo_only = bool(re.search(r"(?:thanh toán|qua|ví)\s*(?:vietqr\s*)?momo|vietqr", lowered))
-    required_method = "MoMo" if is_momo_only else None
-    DISCOUNT_CODES[normalized_code] = {
-        "percent": percent,
-        "required_method": required_method,
-        "expires_at": expires_at,
-        "target_phone": target_phone.strip() if target_phone and target_phone.strip() else None,
-    }
+        is_momo_only = bool(re.search(r"(?:thanh toán|qua|ví)\s*(?:vietqr\s*)?momo|vietqr", lowered))
+        required_method = "MoMo" if is_momo_only else None
+        DISCOUNT_CODES[normalized_code] = {
+            "percent": percent,
+            "required_method": required_method,
+            "expires_at": expires_at,
+            "target_phone": target_phone.strip() if target_phone and target_phone.strip() else None,
+        }
+
+
+def remove_promo_discount(code: str | None) -> None:
+    if not code or not code.strip():
+        return
+    with DISCOUNT_LOCK:
+        DISCOUNT_CODES.pop(code.strip().upper(), None)
 
 
 def clear_promo_discounts() -> None:
-    DISCOUNT_CODES.clear()
+    with DISCOUNT_LOCK:
+        DISCOUNT_CODES.clear()
 
 
 def validate_discount_code(
@@ -73,20 +83,21 @@ def validate_discount_code(
     require_phone_match: bool = False,
 ) -> dict:
     normalized = (code or "").strip().upper()
-    if not normalized or normalized not in DISCOUNT_CODES:
-        return {
-            "valid": False,
-            "error": f"Mã giảm giá '{normalized}' không tồn tại hoặc chương trình khuyến mãi đã kết thúc.",
-        }
+    with DISCOUNT_LOCK:
+        if not normalized or normalized not in DISCOUNT_CODES:
+            return {
+                "valid": False,
+                "error": f"Mã giảm giá '{normalized}' không tồn tại hoặc chương trình khuyến mãi đã kết thúc.",
+            }
 
-    info = DISCOUNT_CODES[normalized]
-    expires_at: datetime | None = info.get("expires_at")
-    if expires_at is not None and datetime.now() > expires_at:
-        DISCOUNT_CODES.pop(normalized, None)
-        return {
-            "valid": False,
-            "error": f"Mã giảm giá '{normalized}' đã hết hạn áp dụng.",
-        }
+        info = dict(DISCOUNT_CODES[normalized])
+        expires_at: datetime | None = info.get("expires_at")
+        if expires_at is not None and datetime.now() > expires_at:
+            DISCOUNT_CODES.pop(normalized, None)
+            return {
+                "valid": False,
+                "error": f"Mã giảm giá '{normalized}' đã hết hạn áp dụng.",
+            }
 
     target_phone: str | None = info.get("target_phone")
     clean_phone = (customer_phone or "").strip()
@@ -137,6 +148,7 @@ def create_order(order: OrderCreate) -> dict:
 
         order_items = []
         stock_updates: list[tuple[int, int]] = []
+        rollback_stocks: list[tuple[int, int]] = []
         total_quantity = 0
         subtotal_amount = 0
 
@@ -159,6 +171,7 @@ def create_order(order: OrderCreate) -> dict:
                 "qty": qty,
                 "price": price,
             })
+            rollback_stocks.append((row_num, stock))
             stock_updates.append((row_num, stock - qty))
             total_quantity += qty
             subtotal_amount += price * qty
@@ -215,11 +228,24 @@ def create_order(order: OrderCreate) -> dict:
                 "risk_score": risk_score,
                 "recipient_name": recipient_name,
             }
-            append_order(order_row)
+            # Trừ kho trước để nếu Sheets lỗi 429 sẽ không sinh ra đơn hàng "ma"; nếu ghi đơn lỗi thì hoàn kho lại ngay
             update_product_stocks(stock_updates)
-            append_customer_if_new(order.customer_phone, recipient_name, order.delivery_city)
+            try:
+                append_order(order_row)
+            except (gspread.exceptions.GSpreadException, OSError):
+                try:
+                    update_product_stocks(rollback_stocks)
+                except Exception:
+                    pass
+                raise
         except (gspread.exceptions.GSpreadException, OSError) as exc:
             raise HTTPException(status_code=503, detail="Failed to save order to Google Sheets") from exc
+
+        try:
+            append_customer_if_new(order.customer_phone, recipient_name, order.delivery_city)
+        except (gspread.exceptions.GSpreadException, OSError):
+            # Không làm hỏng đơn đã lưu thành công nếu chỉ bước thêm hồ sơ khách mới bị nghẽn tạm thời
+            pass
 
     return {
         "order_id": order_id,
