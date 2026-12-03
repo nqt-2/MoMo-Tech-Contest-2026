@@ -64,7 +64,7 @@ def broadcast_promotion(payload: PromoCreateRequest) -> PromoMessage:
         target_phone=payload.target_phone,
         created_at=now.strftime("%Y-%m-%d %H:%M:%S"),
     )
-    register_promo_discount(payload.discount_code, f"{payload.title} {payload.content}")
+    register_promo_discount(payload.discount_code, payload.content)
     return LATEST_PROMO
 
 

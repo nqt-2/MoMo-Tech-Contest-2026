@@ -97,3 +97,22 @@ def append_customer_if_new(phone: str, name: str, city: str) -> None:
         return
     _, _, ws_customers = _worksheets()
     ws_customers.append_row([phone, name, city, 0, 0, 0], value_input_option="RAW")
+
+
+def update_customer_stats(
+    phone: str,
+    successful_orders: int,
+    cancelled_orders: int,
+    average_order_value: int,
+) -> None:
+    _, _, ws_customers = _worksheets()
+    for row_num, customer in enumerate(get_all_customers(), start=2):
+        if str(customer["customer_phone"]) == phone:
+            ws_customers.batch_update(
+                [{
+                    "range": f"D{row_num}:F{row_num}",
+                    "values": [[successful_orders, cancelled_orders, average_order_value]],
+                }],
+                value_input_option="RAW",
+            )
+            return

@@ -11,6 +11,7 @@ from src.db.sheets import (
     get_all_orders,
     get_all_products,
     next_order_id,
+    update_customer_stats,
     update_order_payment,
     update_order_status,
     update_product_stocks,
@@ -23,14 +24,27 @@ router = APIRouter(tags=["Orders"])
 DISCOUNT_CODES: dict[str, tuple[int, str | None]] = {"MOMO20": (20, "MoMo")}
 
 
-def register_promo_discount(code: str | None, text: str) -> None:
+def register_promo_discount(code: str | None, content: str) -> None:
     if not code or not code.strip():
         return
-    match = re.search(r"(\d+)\s*%", text)
-    percent = min(int(match.group(1)), 99) if match else 0
-    lowered = text.lower()
-    required_method = "MoMo" if ("momo" in lowered or "vietqr" in lowered) else None
-    DISCOUNT_CODES[code.strip().upper()] = (percent, required_method)
+    normalized_code = code.strip().upper()
+    lowered = content.lower()
+
+    # Ưu tiên bắt số % đi sau từ khóa giảm giá để tránh nhầm với "100% cotton"
+    match = re.search(r"(?:giảm|ưu đãi|sale|voucher|mã|off)[^\d%]{0,20}(\d+)\s*%", lowered)
+    if not match:
+        match = re.search(r"(\d+)\s*%", lowered)
+
+    if not match:
+        if normalized_code in DISCOUNT_CODES:
+            return
+        percent = 0
+    else:
+        percent = min(int(match.group(1)), 99)
+
+    is_momo_only = bool(re.search(r"(?:thanh toán|qua|ví)\s*(?:vietqr\s*)?momo|vietqr", lowered))
+    required_method = "MoMo" if is_momo_only else None
+    DISCOUNT_CODES[normalized_code] = (percent, required_method)
 
 
 @router.get("/orders")
@@ -224,10 +238,38 @@ def update_status(order_id: str, status: StatusUpdate) -> dict:
                 new_stock = int(product["stock_quantity"]) + int(item["qty"])
                 stock_updates.append((row_num, new_stock))
 
+    total_amount = int(target_order["total_amount"])
     try:
         update_order_status(target_row, status.order_status)
+
+        # Đơn COD giao hoàn tất -> tự động ghi nhận đã thu hộ đủ tiền
+        if status.order_status == "Completed" and target_order["payment_method"] == "COD":
+            update_order_payment(target_row, total_amount, "Paid")
+            target_order["paid_amount"] = total_amount
+            target_order["payment_status"] = "Paid"
+
         if stock_updates:
             update_product_stocks(stock_updates)
+
+        # Cập nhật lịch sử mua/hủy của khách để ML chấm điểm rủi ro chính xác ở các đơn sau
+        if current_status != status.order_status and status.order_status in ("Completed", "Cancelled"):
+            phone = str(target_order["customer_phone"])
+            customer = find_customer(phone)
+            if customer is not None:
+                success = int(customer["total_successful_orders"])
+                cancelled = int(customer["total_cancelled_orders"])
+                old_total = int(customer["average_order_value"]) * (success + cancelled)
+
+                if current_status == "Completed":
+                    success = max(0, success - 1)
+                if status.order_status == "Completed":
+                    success += 1
+                else:
+                    cancelled += 1
+
+                new_total = old_total if current_status == "Completed" else old_total + total_amount
+                aov = round(new_total / (success + cancelled))
+                update_customer_stats(phone, success, cancelled, aov)
     except (gspread.exceptions.GSpreadException, OSError) as exc:
         raise HTTPException(status_code=503, detail="Failed to update order status in Google Sheets") from exc
 
