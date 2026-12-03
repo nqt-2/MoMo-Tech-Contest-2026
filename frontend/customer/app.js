@@ -1,4 +1,9 @@
-const API_BASE_URL = "http://127.0.0.1:8000";
+const API_BASE_URL =
+  window.location.protocol === "file:" ||
+  window.location.hostname === "127.0.0.1" ||
+  window.location.hostname === "localhost"
+    ? "http://127.0.0.1:8000"
+    : window.location.origin;
 
 const SESSION_STORAGE_KEY = "momo_b2c_session_id";
 const PROMO_POLL_INTERVAL_MS = 4000;
