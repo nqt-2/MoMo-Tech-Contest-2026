@@ -17,6 +17,7 @@ ORDER_COLUMNS = [
     "payment_status",
     "order_status",
     "risk_score",
+    "recipient_name",
 ]
 
 
@@ -24,7 +25,16 @@ ORDER_COLUMNS = [
 def _worksheets():
     gc = gspread.service_account(filename=str(CREDS_PATH))
     sh = gc.open_by_key(SHEET_ID)
-    return sh.worksheet("Products"), sh.worksheet("Orders"), sh.worksheet("Customers")
+    ws_products, ws_orders, ws_customers = (
+        sh.worksheet("Products"),
+        sh.worksheet("Orders"),
+        sh.worksheet("Customers"),
+    )
+    # Tự động bổ sung header recipient_name ở cột N nếu sheet cũ chỉ có 13 cột A..M
+    order_headers = ws_orders.row_values(1)
+    if order_headers and "recipient_name" not in order_headers:
+        ws_orders.update(range_name="N1", values=[["recipient_name"]], value_input_option="RAW")
+    return ws_products, ws_orders, ws_customers
 
 
 def safe_int(value: object, default: int = 0) -> int:
@@ -63,6 +73,7 @@ def get_all_orders() -> list[dict]:
         order["total_quantity"] = safe_int(order.get("total_quantity"))
         order["total_amount"] = safe_int(order.get("total_amount"))
         order["paid_amount"] = safe_int(order.get("paid_amount"))
+        order["recipient_name"] = str(order.get("recipient_name", "")).strip()
         result.append(order)
     return result
 
@@ -104,7 +115,7 @@ def next_order_id(date_str: str) -> str:
 
 def append_order(order_row: dict) -> None:
     _, ws_orders, _ = _worksheets()
-    values = [order_row[col] for col in ORDER_COLUMNS]
+    values = [order_row.get(col, "") for col in ORDER_COLUMNS]
     ws_orders.append_row(values, value_input_option="RAW")
 
 

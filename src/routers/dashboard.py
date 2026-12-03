@@ -10,13 +10,16 @@ def attach_customer_names(orders: list[dict], customers: list[dict]) -> list[dic
     phone_to_name: dict[str, str] = {}
     for customer in customers:
         phone = str(customer["customer_phone"])
-        phone_to_name[phone] = str(customer["customer_name"])
+        phone_to_name[phone] = str(customer["customer_name"]).strip()
 
     enriched_orders: list[dict] = []
     for order in reversed(orders):
         row = dict(order)
         phone = str(row["customer_phone"])
-        row["customer_name"] = phone_to_name.get(phone, "Khách mới")
+        registered_name = phone_to_name.get(phone, "")
+        raw_recipient = str(row.get("recipient_name", "")).strip()
+        row["customer_name"] = registered_name or raw_recipient or "Khách mới"
+        row["recipient_name"] = raw_recipient or row["customer_name"]
         enriched_orders.append(row)
     return enriched_orders
 

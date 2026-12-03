@@ -566,6 +566,95 @@ def test_promo_expiry_clear_and_momo_revoke() -> None:
         assert products_state[0]["stock_quantity"] == 8
 
 
+def test_recipient_name_override_and_chat_context() -> None:
+    from unittest.mock import MagicMock
+    from src.services.ai_agent import SESSIONS, chat_with_agent, reset_session
+
+    gift_orders: list[dict] = [
+        # Đơn cũ chưa có cột recipient_name -> tự fallback về tên chủ SĐT
+        {
+            "order_id": "ORD_LEGACY_001",
+            "timestamp": "2026-12-03 09:00:00",
+            "customer_phone": "0901111111",
+            "items_json": "[]",
+            "delivery_city": "TP.HCM",
+            "delivery_address": "123 Q1",
+            "total_quantity": 1,
+            "total_amount": 220000,
+            "paid_amount": 220000,
+            "payment_method": "MoMo",
+            "payment_status": "Paid",
+            "order_status": "Completed",
+            "risk_score": "Green",
+        }
+    ]
+
+    with (
+        patch("src.routers.orders.get_all_products", return_value=FAKE_PRODUCTS),
+        patch("src.routers.orders.find_customer", side_effect=find_fake_customer),
+        patch("src.routers.orders.next_order_id", return_value="ORD_GIFT_002"),
+        patch("src.routers.orders.append_order", side_effect=lambda r: gift_orders.append(dict(r))),
+        patch("src.routers.orders.update_product_stocks"),
+        patch("src.routers.orders.append_customer_if_new"),
+        patch("src.routers.orders.get_all_orders", side_effect=lambda: format_orders_for_read(gift_orders)),
+        patch(
+            "src.routers.orders.update_order_payment",
+            side_effect=lambda row, paid, st: (
+                gift_orders[row - 2].__setitem__("paid_amount", paid),
+                gift_orders[row - 2].__setitem__("payment_status", st),
+            ),
+        ),
+        patch("src.routers.dashboard.get_all_orders", side_effect=lambda: format_orders_for_read(gift_orders)),
+        patch("src.routers.dashboard.get_all_products", return_value=FAKE_PRODUCTS),
+        patch("src.routers.dashboard.get_all_customers", return_value=list(FAKE_CUSTOMERS.values())),
+    ):
+        res = client.post(
+            "/orders",
+            json={
+                "customer_phone": "0901111111",
+                "customer_name": "Trần Văn B",
+                "delivery_city": "TP.HCM",
+                "delivery_address": "456 Lê Lợi, Q1",
+                "payment_method": "MoMo",
+                "items": [{"product_id": "P001", "qty": 1}],
+            },
+        )
+        assert res.status_code == 201
+        created = res.json()
+        assert created["customer_name"] == "Minh Anh"
+        assert created["recipient_name"] == "Trần Văn B"
+        assert gift_orders[-1]["recipient_name"] == "Trần Văn B"
+        assert FAKE_CUSTOMERS["0901111111"]["customer_name"] == "Minh Anh"
+
+        # Giả lập chuyển thiếu để kiểm tra bảng Mismatch trên Dashboard cũng giữ đúng recipient_name
+        assert client.patch("/orders/ORD_GIFT_002/payment", json={"paid_amount": 170000}).status_code == 200
+
+        dash = client.get("/dashboard/summary").json()
+        newest_order, legacy_order = dash["orders"][0], dash["orders"][1]
+        assert newest_order["recipient_name"] == "Trần Văn B"
+        assert newest_order["customer_name"] == "Minh Anh"
+        assert legacy_order["recipient_name"] == "Minh Anh"
+        assert legacy_order["customer_name"] == "Minh Anh"
+        assert dash["mismatch_orders"][0]["recipient_name"] == "Trần Văn B"
+        assert dash["mismatch_orders"][0]["customer_name"] == "Minh Anh"
+
+    # Kiểm tra ngữ cảnh SĐT + tên đăng ký gửi vào Gemini session
+    fake_chat = MagicMock()
+    fake_chat.send_message.return_value = MagicMock(text="Dạ anh/chị đặt cho Minh Anh hay người nhận khác ạ?")
+    SESSIONS["sess_ctx"] = fake_chat
+    try:
+        with patch("src.services.ai_agent.find_customer", side_effect=find_fake_customer):
+            chat_with_agent("sess_ctx", "Mình chốt 1 áo P001", customer_phone="0901111111")
+            sent_known = fake_chat.send_message.call_args[0][0]
+            assert "Tên đăng ký của SĐT này: Minh Anh" in sent_known
+
+            chat_with_agent("sess_ctx", "Mình chốt 1 áo P001", customer_phone="0912345678")
+            sent_new = fake_chat.send_message.call_args[0][0]
+            assert "Chưa có tên đăng ký trong hệ thống" in sent_new
+    finally:
+        reset_session("sess_ctx")
+
+
 def run_checks() -> None:
     saved_orders: list[dict] = []
     payment_updates: list[tuple[int, int, str]] = []
@@ -625,6 +714,7 @@ def run_checks() -> None:
     test_zero_amount_momo_and_no_duplicate_tool_order()
     test_bugs_7_8_9_10()
     test_promo_expiry_clear_and_momo_revoke()
+    test_recipient_name_override_and_chat_context()
 
     print("ALL CHECKS PASSED")
 

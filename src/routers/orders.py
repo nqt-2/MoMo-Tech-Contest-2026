@@ -179,11 +179,15 @@ def create_order(order: OrderCreate) -> dict:
         total_amount = subtotal_amount - discount_amount
         initial_payment_status = "Paid" if total_amount == 0 else "Pending"
 
+        recipient_name = order.customer_name.strip()
         now = datetime.now()
         try:
             customer = find_customer(order.customer_phone)
         except (gspread.exceptions.GSpreadException, OSError) as exc:
             raise HTTPException(status_code=503, detail="Failed to read customers from Google Sheets") from exc
+        registered_name = (
+            str(customer.get("customer_name", "")).strip() if customer else ""
+        ) or recipient_name
         risk_score, risk_probability = predict_risks(
             payment_method=order.payment_method,
             delivery_city=order.delivery_city,
@@ -209,10 +213,11 @@ def create_order(order: OrderCreate) -> dict:
                 "payment_status": initial_payment_status,
                 "order_status": "Pending",
                 "risk_score": risk_score,
+                "recipient_name": recipient_name,
             }
             append_order(order_row)
             update_product_stocks(stock_updates)
-            append_customer_if_new(order.customer_phone, order.customer_name, order.delivery_city)
+            append_customer_if_new(order.customer_phone, recipient_name, order.delivery_city)
         except (gspread.exceptions.GSpreadException, OSError) as exc:
             raise HTTPException(status_code=503, detail="Failed to save order to Google Sheets") from exc
 
@@ -220,7 +225,8 @@ def create_order(order: OrderCreate) -> dict:
         "order_id": order_id,
         "timestamp": order_row["timestamp"],
         "customer_phone": order.customer_phone,
-        "customer_name": order.customer_name,
+        "customer_name": registered_name,
+        "recipient_name": recipient_name,
         "delivery_city": order.delivery_city,
         "delivery_address": order.delivery_address,
         "items": order_items,

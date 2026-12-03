@@ -80,6 +80,15 @@ function escapeHtml(str) {
     .replaceAll("'", "&#39;");
 }
 
+function formatRecipientTitle(order) {
+  const recipient = String(order.recipient_name || order.customer_name || "Khách mới").trim();
+  const owner = String(order.customer_name || "").trim();
+  if (owner && owner !== "Khách mới" && recipient.toLowerCase() !== owner.toLowerCase()) {
+    return `${escapeHtml(recipient)} <span class="cell-sub" style="font-weight:400">(Đặt bởi: ${escapeHtml(owner)})</span>`;
+  }
+  return escapeHtml(recipient);
+}
+
 function formatTimeNow() {
   return new Date().toLocaleTimeString("vi-VN", {
     hour: "2-digit",
@@ -301,7 +310,7 @@ function renderMismatchTable(mismatchOrders) {
           <div class="cell-sub">${escapeHtml(o.timestamp)}</div>
         </td>
         <td>
-          <div class="cell-primary">${escapeHtml(o.customer_name)}</div>
+          <div class="cell-primary">${formatRecipientTitle(o)}</div>
           <div class="cell-sub">${escapeHtml(o.customer_phone)}</div>
         </td>
         <td class="num cell-primary">${formatVND(o.total_amount)}</td>
@@ -440,7 +449,7 @@ function renderOrdersTable(orders) {
   const filtered = orders.filter((order) => {
     if (!matchesActiveFilter(order)) return false;
     if (!q) return true;
-    const haystack = `${order.order_id} ${order.customer_name} ${order.customer_phone} ${order.delivery_city}`.toLowerCase();
+    const haystack = `${order.order_id} ${order.recipient_name || ""} ${order.customer_name || ""} ${order.customer_phone} ${order.delivery_city}`.toLowerCase();
     return haystack.includes(q);
   });
 
@@ -472,7 +481,7 @@ function renderOrdersTable(orders) {
             <div class="cell-sub">${escapeHtml(o.timestamp)}</div>
           </td>
           <td>
-            <div class="cell-primary">${escapeHtml(o.customer_name)} · ${escapeHtml(o.customer_phone)}</div>
+            <div class="cell-primary">${formatRecipientTitle(o)} · ${escapeHtml(o.customer_phone)}</div>
             <div class="cell-sub">${escapeHtml(o.delivery_address)} (${escapeHtml(o.delivery_city)})</div>
           </td>
           <td>

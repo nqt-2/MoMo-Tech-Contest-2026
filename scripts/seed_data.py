@@ -109,6 +109,7 @@ def generate_orders(n_orders=30):
             "payment_status": payment_status,
             "order_status": order_status,
             "risk_score": risk_score,
+            "recipient_name": customer["name"],
         })
 
     momo_paid = [o for o in orders if o["payment_method"] == "MoMo" and o["payment_status"] == "Paid"]
@@ -235,8 +236,9 @@ def push_to_gsheets(orders, customers):
     for tab, records in [("Products", PRODUCTS), ("Orders", orders), ("Customers", customers)]:
         ws = sh.worksheet(tab)
         ws.batch_clear(["A2:Z1000"])
+        headers = [list(records[0].keys())] if records else []
         rows = [list(record.values()) for record in records]
-        ws.update(range_name="A2", values=rows, value_input_option="RAW")
+        ws.update(range_name="A1", values=headers + rows, value_input_option="RAW")
 
 
 def main():
