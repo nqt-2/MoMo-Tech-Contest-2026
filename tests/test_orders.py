@@ -4,10 +4,21 @@ import time
 from unittest.mock import patch
 from fastapi.testclient import TestClient
 
+from src.config import ADMIN_PASSWORD, ADMIN_USERNAME, DEFAULT_DEMO_PASSWORD
 from src.main import app
+from src.routers.auth import create_access_token
 from src.services.ai_agent import SESSION_ARTIFACTS, SESSION_PHONES, _build_tools
 
-client = TestClient(app)
+ADMIN_TOKEN = create_access_token(sub=ADMIN_USERNAME, role="admin", name="Quản trị viên")
+VIP_TOKEN = create_access_token(sub="0901111111", role="customer", name="Minh Anh", city="TP.HCM")
+OTHER_TOKEN = create_access_token(sub="0381234567", role="customer", name="Khánh Linh", city="TP.HCM")
+
+ADMIN_HEADERS = {"Authorization": f"Bearer {ADMIN_TOKEN}"}
+VIP_HEADERS = {"Authorization": f"Bearer {VIP_TOKEN}"}
+OTHER_HEADERS = {"Authorization": f"Bearer {OTHER_TOKEN}"}
+
+client = TestClient(app, headers=ADMIN_HEADERS)
+anon_client = TestClient(app)
 
 FAKE_PRODUCTS: list[dict] = [
     {"product_id": "P001", "product_name": "Áo Thun Basic", "price": 220000, "stock_quantity": 10},
@@ -440,8 +451,8 @@ def test_promo_expiry_clear_and_momo_revoke() -> None:
         },
     )
     assert res_vip.status_code == 200
-    assert client.get("/promotions/latest?phone=0381234567").json() is None
-    assert client.get("/promotions/latest?phone=0901111111").json()["discount_code"] == "VIP25"
+    assert anon_client.get("/promotions/latest?phone=0901111111", headers=OTHER_HEADERS).json() is None
+    assert anon_client.get("/promotions/latest", headers=VIP_HEADERS).json()["discount_code"] == "VIP25"
 
     SESSION_PHONES["sess_other"] = "0381234567"
     _, check_other, _, _ = _build_tools("sess_other")
@@ -655,6 +666,186 @@ def test_recipient_name_override_and_chat_context() -> None:
         reset_session("sess_ctx")
 
 
+def test_auth_login_register_and_rbac() -> None:
+    from unittest.mock import MagicMock
+    from src.services.ai_agent import SESSIONS, reset_session
+
+    auth_customers: dict[str, dict] = {
+        "0901111111": {
+            "customer_phone": "0901111111",
+            "customer_name": "Minh Anh",
+            "default_city": "TP.HCM",
+            "total_successful_orders": 8,
+            "total_cancelled_orders": 0,
+            "average_order_value": 450000,
+            "password_hash": "",
+        }
+    }
+
+    def fake_find_auth(phone: str) -> dict | None:
+        row = auth_customers.get(phone)
+        return dict(row) if row else None
+
+    def fake_create_account(phone: str, name: str, city: str, password_hash: str) -> None:
+        auth_customers[phone] = {
+            "customer_phone": phone,
+            "customer_name": name,
+            "default_city": city,
+            "total_successful_orders": 0,
+            "total_cancelled_orders": 0,
+            "average_order_value": 0,
+            "password_hash": password_hash,
+        }
+
+    # 1. Chưa đăng nhập -> chặn toàn bộ route nhạy cảm
+    assert anon_client.get("/dashboard/summary").status_code == 401
+    assert anon_client.post("/promotions/broadcast", json={"title": "A", "content": "B"}).status_code == 401
+    assert anon_client.post("/chat", json={"session_id": "s1", "message": "Hi"}).status_code == 401
+    assert anon_client.get("/orders").status_code == 401
+
+    # 2. Đăng nhập Admin + kiểm tra /auth/me
+    assert anon_client.post("/auth/login", json={"identifier": ADMIN_USERNAME, "password": "wrong"}).status_code == 401
+    admin_res = anon_client.post("/auth/login", json={"identifier": ADMIN_USERNAME, "password": ADMIN_PASSWORD})
+    assert admin_res.status_code == 200
+    assert admin_res.json()["role"] == "admin"
+    admin_hdr = {"Authorization": f"Bearer {admin_res.json()['token']}"}
+    assert anon_client.get("/auth/me", headers=admin_hdr).json()["role"] == "admin"
+    # Admin không được dùng khung chat khách hàng
+    assert anon_client.post("/chat", json={"session_id": "s_adm", "message": "Hi"}, headers=admin_hdr).status_code == 403
+
+    with (
+        patch("src.routers.auth.find_customer_with_auth", side_effect=fake_find_auth),
+        patch("src.routers.auth.create_customer_account", side_effect=fake_create_account),
+    ):
+        # 3. Khách demo cũ (chưa có password_hash) đăng nhập bằng mật khẩu mặc định
+        assert anon_client.post("/auth/login", json={"identifier": "0901111111", "password": "sai"}).status_code == 401
+        demo_login = anon_client.post(
+            "/auth/login",
+            json={"identifier": "0901111111", "password": DEFAULT_DEMO_PASSWORD},
+        )
+        assert demo_login.status_code == 200
+        assert demo_login.json()["role"] == "customer"
+        assert demo_login.json()["user"]["customer_name"] == "Minh Anh"
+
+        # 4. Đăng ký khách hàng mới -> băm mật khẩu PBKDF2, chặn trùng SĐT, đăng nhập bằng mật khẩu riêng
+        reg_res = anon_client.post(
+            "/auth/register",
+            json={
+                "customer_phone": "0912345678",
+                "customer_name": "Phạm Thanh Hà",
+                "default_city": "Đà Nẵng",
+                "password": "secretPassword99",
+            },
+        )
+        assert reg_res.status_code == 201
+        assert reg_res.json()["role"] == "customer"
+        saved_hash = auth_customers["0912345678"]["password_hash"]
+        assert saved_hash.startswith("pbkdf2$") and "secretPassword99" not in saved_hash
+
+        # Trùng SĐT trả về 409
+        dup_res = anon_client.post(
+            "/auth/register",
+            json={
+                "customer_phone": "0912345678",
+                "customer_name": "Khác",
+                "default_city": "Hà Nội",
+                "password": "anotherPassword",
+            },
+        )
+        assert dup_res.status_code == 409
+
+        # Khách đã có password_hash không dùng được mật khẩu mặc định 123456
+        assert (
+            anon_client.post(
+                "/auth/login",
+                json={"identifier": "0912345678", "password": DEFAULT_DEMO_PASSWORD},
+            ).status_code
+            == 401
+        )
+        new_login = anon_client.post(
+            "/auth/login",
+            json={"identifier": "0912345678", "password": "secretPassword99"},
+        )
+        assert new_login.status_code == 200
+        cust_hdr = {"Authorization": f"Bearer {new_login.json()['token']}"}
+
+    # 5. Phân quyền chặt: Khách không vào được Dashboard, không giả mạo được SĐT hoặc thanh toán đơn người khác
+    assert anon_client.get("/dashboard/summary", headers=cust_hdr).status_code == 403
+    assert anon_client.post("/promotions/clear", headers=cust_hdr).status_code == 403
+
+    fake_chat = MagicMock()
+    fake_chat.send_message.return_value = MagicMock(text="Xin chào Phạm Thanh Hà!")
+    SESSIONS["sess_spoof_check"] = fake_chat
+    try:
+        with patch("src.services.ai_agent.find_customer", side_effect=lambda p: auth_customers.get(p)):
+            # Khách cố tình truyền customer_phone="0901111111" trong body vẫn bị ép về SĐT token "0912345678"
+            chat_res = anon_client.post(
+                "/chat",
+                headers=cust_hdr,
+                json={
+                    "session_id": "sess_spoof_check",
+                    "message": "Chào shop",
+                    "customer_phone": "0901111111",
+                },
+            )
+            assert chat_res.status_code == 200
+            assert SESSION_PHONES["sess_spoof_check"] == "0912345678"
+            sent_prompt = fake_chat.send_message.call_args[0][0]
+            assert "0912345678" in sent_prompt and "Phạm Thanh Hà" in sent_prompt
+
+            # Khách khác không được dùng chung hoặc reset session_id này
+            assert (
+                anon_client.post(
+                    "/chat",
+                    headers=VIP_HEADERS,
+                    json={"session_id": "sess_spoof_check", "message": "Chiếm phiên"},
+                ).status_code
+                == 403
+            )
+            assert anon_client.post("/chat/reset?session_id=sess_spoof_check", headers=VIP_HEADERS).status_code == 403
+    finally:
+        reset_session("sess_spoof_check")
+
+    # Khách B không được thanh toán hoặc thu hồi đơn của Khách A
+    sample_orders = [
+        {
+            "order_id": "ORD_VIP_ONLY",
+            "timestamp": "2026-12-03 12:00:00",
+            "customer_phone": "0901111111",
+            "items": [],
+            "delivery_city": "TP.HCM",
+            "delivery_address": "123 Q1",
+            "total_quantity": 1,
+            "total_amount": 220000,
+            "paid_amount": 0,
+            "payment_method": "MoMo",
+            "payment_status": "Pending",
+            "order_status": "Pending",
+            "risk_score": "Green",
+        }
+    ]
+    with patch("src.routers.orders.get_all_orders", return_value=sample_orders):
+        assert (
+            anon_client.patch(
+                "/orders/ORD_VIP_ONLY/payment",
+                headers=cust_hdr,
+                json={"paid_amount": 220000},
+            ).status_code
+            == 403
+        )
+        assert anon_client.post("/orders/ORD_VIP_ONLY/revoke", headers=cust_hdr).status_code == 403
+
+    # 6. Phục vụ giao diện tĩnh & bỏ hẳn dropdown chọn khách demo
+    root_res = anon_client.get("/", follow_redirects=False)
+    assert root_res.status_code in (302, 307) and root_res.headers["location"] == "/login/"
+    assert anon_client.get("/login/").status_code == 200
+    assert anon_client.get("/dashboard/").status_code == 200
+    cust_html_res = anon_client.get("/customer/")
+    assert cust_html_res.status_code == 200
+    assert "persona-select" not in cust_html_res.text
+    assert "user-identity" in cust_html_res.text
+
+
 def run_checks() -> None:
     saved_orders: list[dict] = []
     payment_updates: list[tuple[int, int, str]] = []
@@ -715,6 +906,7 @@ def run_checks() -> None:
     test_bugs_7_8_9_10()
     test_promo_expiry_clear_and_momo_revoke()
     test_recipient_name_override_and_chat_context()
+    test_auth_login_register_and_rbac()
 
     print("ALL CHECKS PASSED")
 

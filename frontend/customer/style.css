@@ -273,12 +273,13 @@ input:focus-visible {
   color: var(--text-primary);
 }
 
-/* Persona Switcher Bar */
+/* Logged-in Customer Bar */
 .persona-bar {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 10px;
-  padding: 6px 10px;
+  padding: 7px 11px;
   background: var(--surface-subtle);
   border: 1px solid var(--border);
   border-radius: var(--radius-control);
@@ -287,46 +288,29 @@ input:focus-visible {
 .persona-label {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 12px;
+  gap: 7px;
+  font-size: 12.5px;
   font-weight: 600;
-  color: var(--text-secondary);
-  white-space: nowrap;
-}
-
-.select-wrap {
-  position: relative;
-  flex: 1;
+  color: var(--text-primary);
   min-width: 0;
 }
 
-#persona-select {
-  width: 100%;
-  appearance: none;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 6px 28px 6px 10px;
-  font-family: inherit;
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--text-primary);
+.user-identity-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-variant-numeric: tabular-nums;
-  cursor: pointer;
-  transition: border-color var(--transition-fast);
 }
 
-#persona-select:hover {
-  border-color: var(--brand-accent);
-}
-
-.select-chevron {
-  position: absolute;
-  right: 9px;
-  top: 50%;
-  transform: translateY(-50%);
-  color: var(--text-muted);
-  pointer-events: none;
+.city-pill {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--brand-tint);
+  border: 1px solid var(--brand-border);
+  color: var(--brand-primary);
+  font-size: 11px;
+  font-weight: 600;
 }
 
 /* ==========================================================================

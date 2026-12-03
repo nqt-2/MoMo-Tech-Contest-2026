@@ -51,29 +51,33 @@
               </svg>
               <span>Làm mới</span>
             </button>
+
+            <button
+              id="btn-logout"
+              type="button"
+              class="btn-action btn-action-ghost"
+              title="Đăng xuất khỏi tài khoản hiện tại"
+            >
+              <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+                <polyline points="16 17 21 12 16 7" />
+                <line x1="21" x2="9" y1="12" y2="12" />
+              </svg>
+              <span>Đăng xuất</span>
+            </button>
           </div>
         </div>
 
-        <div class="persona-bar">
-          <label for="persona-select" class="persona-label">
+        <div class="persona-bar" aria-label="Tài khoản khách hàng đang đăng nhập">
+          <div class="persona-label">
             <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
               <circle cx="9" cy="7" r="4" />
               <polyline points="16 11 18 13 22 9" />
             </svg>
-            <span>Khách demo</span>
-          </label>
-          <div class="select-wrap">
-            <select id="persona-select" name="persona">
-              <option value="0901111111">0901111111 · Khách VIP (TP.HCM)</option>
-              <option value="0381234567">0381234567 · Khách thường</option>
-              <option value="0909999999">0909999999 · Hồ sơ rủi ro cao</option>
-              <option value="">Khách vãng lai (tự nhập SĐT)</option>
-            </select>
-            <svg class="icon icon-xs select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="m6 9 6 6 6-6" />
-            </svg>
+            <span id="user-identity" class="user-identity-text">Đang tải thông tin tài khoản...</span>
           </div>
+          <span id="user-city-pill" class="city-pill hidden"></span>
         </div>
       </header>
 

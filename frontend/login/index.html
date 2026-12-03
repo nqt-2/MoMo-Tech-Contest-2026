@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MoMo Demo Shop — Đăng nhập &amp; Đăng ký</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <main class="auth-shell">
+    <section class="auth-card" aria-label="Cổng đăng nhập và đăng ký MoMo Demo Shop">
+      <header class="auth-header">
+        <div class="brand-avatar" aria-hidden="true">M</div>
+        <div class="brand-meta">
+          <div class="brand-title-row">
+            <h1>MoMo Demo Shop</h1>
+            <span class="trust-pill">
+              <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
+                <path d="m9 12 2 2 4-4" />
+              </svg>
+              <span>Bảo mật VietQR</span>
+            </span>
+          </div>
+          <p class="auth-subtitle">Trợ lý mua sắm AI &amp; Quản trị vận hành cửa hàng</p>
+        </div>
+      </header>
+
+      <div class="auth-tabs" role="tablist" aria-label="Chọn chế độ tài khoản">
+        <button
+          id="tab-login"
+          type="button"
+          role="tab"
+          aria-selected="true"
+          aria-controls="panel-login"
+          class="auth-tab is-active"
+        >
+          Đăng nhập
+        </button>
+        <button
+          id="tab-register"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="panel-register"
+          class="auth-tab"
+        >
+          Đăng ký khách hàng
+        </button>
+      </div>
+
+      <div id="auth-feedback" class="feedback-banner hidden" role="alert"></div>
+
+      <!-- Form Đăng nhập chung (Khách hàng SĐT hoặc Quản trị viên) -->
+      <form id="login-form" class="auth-form" role="tabpanel" aria-labelledby="tab-login" novalidate>
+        <div class="field-group">
+          <label for="login-identifier">Số điện thoại / Tài khoản</label>
+          <input
+            id="login-identifier"
+            name="identifier"
+            type="text"
+            placeholder="Nhập số điện thoại hoặc tên tài khoản"
+            autocomplete="username"
+            required
+          />
+        </div>
+
+        <div class="field-group">
+          <label for="login-password">Mật khẩu</label>
+          <div class="password-wrap">
+            <input
+              id="login-password"
+              name="password"
+              type="password"
+              placeholder="Nhập mật khẩu"
+              autocomplete="current-password"
+              required
+            />
+            <button
+              type="button"
+              class="btn-toggle-pw"
+              data-target="login-password"
+              aria-label="Hiện hoặc ẩn mật khẩu"
+            >
+              Hiện
+            </button>
+          </div>
+        </div>
+
+        <button id="btn-login-submit" type="submit" class="btn-primary">
+          <span>Đăng nhập</span>
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M5 12h14" />
+            <path d="m12 5 7 7-7 7" />
+          </svg>
+        </button>
+      </form>
+
+      <!-- Form Đăng ký khách hàng mới -->
+      <form id="register-form" class="auth-form hidden" role="tabpanel" aria-labelledby="tab-register" novalidate>
+        <div class="field-group">
+          <label for="reg-phone">Số điện thoại</label>
+          <input
+            id="reg-phone"
+            name="customer_phone"
+            type="tel"
+            inputmode="numeric"
+            maxlength="10"
+            placeholder="Ví dụ: 0912345678"
+            autocomplete="tel"
+            required
+          />
+        </div>
+
+        <div class="field-group">
+          <label for="reg-name">Họ và tên</label>
+          <input
+            id="reg-name"
+            name="customer_name"
+            type="text"
+            placeholder="Ví dụ: Nguyễn Văn An"
+            autocomplete="name"
+            required
+          />
+        </div>
+
+        <div class="field-group">
+          <label for="reg-city">Tỉnh / Thành phố</label>
+          <input
+            id="reg-city"
+            name="default_city"
+            type="text"
+            list="vn-cities"
+            placeholder="Chọn hoặc nhập tỉnh/thành phố"
+            autocomplete="address-level1"
+            required
+          />
+          <datalist id="vn-cities">
+            <option value="TP.HCM"></option>
+            <option value="Hà Nội"></option>
+            <option value="Đà Nẵng"></option>
+            <option value="Cần Thơ"></option>
+            <option value="Hải Phòng"></option>
+            <option value="Bình Dương"></option>
+            <option value="Đồng Nai"></option>
+          </datalist>
+        </div>
+
+        <div class="field-group">
+          <label for="reg-password">Mật khẩu (tối thiểu 6 ký tự)</label>
+          <div class="password-wrap">
+            <input
+              id="reg-password"
+              name="password"
+              type="password"
+              minlength="6"
+              placeholder="Tạo mật khẩu đăng nhập"
+              autocomplete="new-password"
+              required
+            />
+            <button
+              type="button"
+              class="btn-toggle-pw"
+              data-target="reg-password"
+              aria-label="Hiện hoặc ẩn mật khẩu"
+            >
+              Hiện
+            </button>
+          </div>
+        </div>
+
+        <button id="btn-register-submit" type="submit" class="btn-primary">
+          <span>Tạo tài khoản &amp; Vào mua sắm</span>
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M5 12h14" />
+            <path d="m12 5 7 7-7 7" />
+          </svg>
+        </button>
+      </form>
+    </section>
+  </main>
+
+  <script src="login.js"></script>
+</body>
+</html>

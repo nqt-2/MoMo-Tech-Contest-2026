@@ -2,7 +2,7 @@ from datetime import datetime
 import json
 import re
 import threading
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 import gspread
 
 from src.db.sheets import (
@@ -18,6 +18,7 @@ from src.db.sheets import (
     update_order_status,
     update_product_stocks,
 )
+from src.routers.auth import get_current_principal, require_admin
 from src.schemas import OrderCreate, PaymentUpdate, StatusUpdate
 from src.services.risk_model import predict_risks
 router = APIRouter(tags=["Orders"])
@@ -113,7 +114,7 @@ def validate_discount_code(
     }
 
 
-@router.get("/orders")
+@router.get("/orders", dependencies=[Depends(require_admin)])
 def get_orders() -> list[dict]:
     try:
         return get_all_orders()
@@ -121,7 +122,6 @@ def get_orders() -> list[dict]:
         raise HTTPException(status_code=503, detail="Failed to read orders from Google Sheets") from exc
 
 
-@router.post("/orders", status_code=201)
 def create_order(order: OrderCreate) -> dict:
     merged_qty: dict[str, int] = {}
     for item in order.items:
@@ -243,8 +243,22 @@ def create_order(order: OrderCreate) -> dict:
     }
 
 
+@router.post("/orders", status_code=201)
+def post_order(
+    order: OrderCreate,
+    principal: dict = Depends(get_current_principal),
+) -> dict:
+    if principal["role"] == "customer" and order.customer_phone != principal["sub"]:
+        raise HTTPException(status_code=403, detail="Không thể tạo đơn hàng cho số điện thoại khác.")
+    return create_order(order)
+
+
 @router.patch("/orders/{order_id}/payment")
-def update_payment(order_id: str, payload: PaymentUpdate) -> dict:
+def update_payment(
+    order_id: str,
+    payload: PaymentUpdate,
+    principal: dict = Depends(get_current_principal),
+) -> dict:
     with ORDER_LOCK:
         try:
             orders = get_all_orders()
@@ -261,6 +275,9 @@ def update_payment(order_id: str, payload: PaymentUpdate) -> dict:
 
         if target_order is None or target_row is None:
             raise HTTPException(status_code=404, detail=f"Order not found: {order_id}")
+
+        if principal["role"] == "customer" and str(target_order.get("customer_phone", "")) != principal["sub"]:
+            raise HTTPException(status_code=403, detail="Không có quyền cập nhật thanh toán cho đơn hàng của khách khác.")
 
         if target_order["order_status"] == "Cancelled":
             raise HTTPException(status_code=400, detail="Cannot update payment for a cancelled order")
@@ -284,7 +301,7 @@ def update_payment(order_id: str, payload: PaymentUpdate) -> dict:
         target_order["payment_status"] = payment_status
         return target_order
 
-@router.patch("/orders/{order_id}/status")
+@router.patch("/orders/{order_id}/status", dependencies=[Depends(require_admin)])
 def update_status(order_id: str, status: StatusUpdate) -> dict:
     with ORDER_LOCK:
         try:
@@ -361,7 +378,7 @@ def update_status(order_id: str, status: StatusUpdate) -> dict:
         return target_order
 
 
-def cancel_pending_momo_order(order_id: str) -> dict:
+def cancel_pending_momo_order(order_id: str, owner_phone: str | None = None) -> dict:
     """Thu hồi đơn MoMo đang chờ quét VietQR (hoàn lại tồn kho, không phạt điểm bom hàng)."""
     clean_id = (order_id or "").strip()
     if not clean_id:
@@ -383,6 +400,9 @@ def cancel_pending_momo_order(order_id: str) -> dict:
 
         if target_order is None or target_row is None:
             raise HTTPException(status_code=404, detail=f"Không tìm thấy đơn hàng: {clean_id}")
+
+        if owner_phone and str(target_order.get("customer_phone", "")) != owner_phone:
+            raise HTTPException(status_code=403, detail="Không có quyền thu hồi đơn hàng của khách khác.")
 
         if target_order["payment_method"] != "MoMo":
             raise HTTPException(
@@ -421,6 +441,10 @@ def cancel_pending_momo_order(order_id: str) -> dict:
 
 
 @router.post("/orders/{order_id}/revoke")
-def revoke_pending_momo_order(order_id: str) -> dict:
+def revoke_pending_momo_order(
+    order_id: str,
+    principal: dict = Depends(get_current_principal),
+) -> dict:
     """API thu hồi đơn MoMo chưa thanh toán khi mã VietQR hết hạn hoặc khách hủy giữa chừng."""
-    return cancel_pending_momo_order(order_id)
+    owner_phone = principal["sub"] if principal["role"] == "customer" else None
+    return cancel_pending_momo_order(order_id, owner_phone=owner_phone)

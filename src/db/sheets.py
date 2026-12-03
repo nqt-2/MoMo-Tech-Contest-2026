@@ -34,6 +34,10 @@ def _worksheets():
     order_headers = ws_orders.row_values(1)
     if order_headers and "recipient_name" not in order_headers:
         ws_orders.update(range_name="N1", values=[["recipient_name"]], value_input_option="RAW")
+    # Tự động bổ sung header password_hash ở cột G của Customers nếu sheet cũ chỉ có 6 cột A..F
+    customer_headers = ws_customers.row_values(1)
+    if customer_headers and "password_hash" not in customer_headers:
+        ws_customers.update(range_name="G1", values=[["password_hash"]], value_input_option="RAW")
     return ws_products, ws_orders, ws_customers
 
 
@@ -78,20 +82,27 @@ def get_all_orders() -> list[dict]:
     return result
 
 
-def get_all_customers() -> list[dict]:
+def _read_customers(include_auth: bool = False) -> list[dict]:
     _, _, ws_customers = _worksheets()
     result: list[dict] = []
     for row_num, c in enumerate(ws_customers.get_all_records(numericise_ignore=[1]), start=2):
         phone = str(c.get("customer_phone", "")).strip()
         if not phone:
             continue
+        pw_hash = str(c.pop("password_hash", "")).strip()
         c["_row_num"] = row_num
         c["customer_phone"] = phone
         c["total_successful_orders"] = safe_int(c.get("total_successful_orders"))
         c["total_cancelled_orders"] = safe_int(c.get("total_cancelled_orders"))
         c["average_order_value"] = safe_int(c.get("average_order_value"))
+        if include_auth:
+            c["password_hash"] = pw_hash
         result.append(c)
     return result
+
+
+def get_all_customers() -> list[dict]:
+    return _read_customers(include_auth=False)
 
 
 def find_customer(phone_number: str) -> dict | None:
@@ -99,6 +110,18 @@ def find_customer(phone_number: str) -> dict | None:
         if str(customer.get("customer_phone", "")) == phone_number:
             return customer
     return None
+
+
+def find_customer_with_auth(phone_number: str) -> dict | None:
+    for customer in _read_customers(include_auth=True):
+        if str(customer.get("customer_phone", "")) == phone_number:
+            return customer
+    return None
+
+
+def create_customer_account(phone: str, name: str, city: str, password_hash: str) -> None:
+    _, _, ws_customers = _worksheets()
+    ws_customers.append_row([phone, name, city, 0, 0, 0, password_hash], value_input_option="RAW")
 
 
 def next_order_id(date_str: str) -> str:
@@ -144,7 +167,7 @@ def append_customer_if_new(phone: str, name: str, city: str) -> None:
     if find_customer(phone) is not None:
         return
     _, _, ws_customers = _worksheets()
-    ws_customers.append_row([phone, name, city, 0, 0, 0], value_input_option="RAW")
+    ws_customers.append_row([phone, name, city, 0, 0, 0, ""], value_input_option="RAW")
 
 
 def update_customer_stats(

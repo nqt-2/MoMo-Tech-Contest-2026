@@ -1,5 +1,47 @@
-const API_BASE_URL = "http://127.0.0.1:8000";
+const API_BASE_URL =
+  window.location.protocol.startsWith("http") && window.location.port === "8000"
+    ? window.location.origin
+    : "http://127.0.0.1:8000";
+const AUTH_STORAGE_KEY = "momo_auth_session";
 const POLL_INTERVAL_MS = 5000;
+
+function loadAdminSession() {
+  try {
+    const parsed = JSON.parse(sessionStorage.getItem(AUTH_STORAGE_KEY) || "null");
+    if (parsed && parsed.token && parsed.role === "admin") {
+      return parsed;
+    }
+  } catch {
+    // Dữ liệu session bị hỏng
+  }
+  return null;
+}
+
+function redirectToLogin() {
+  sessionStorage.removeItem(AUTH_STORAGE_KEY);
+  window.location.replace("../login/index.html");
+}
+
+const authSession = loadAdminSession();
+if (!authSession) {
+  redirectToLogin();
+}
+
+async function authFetch(url, options = {}) {
+  const headers = {
+    ...(options.headers || {}),
+    Authorization: `Bearer ${authSession ? authSession.token : ""}`,
+  };
+  const res = await fetch(url, { ...options, headers });
+  if (res.status === 401 || res.status === 403) {
+    if (pollTimerId) {
+      clearInterval(pollTimerId);
+      pollTimerId = null;
+    }
+    redirectToLogin();
+  }
+  return res;
+}
 
 // --- Inline SVG Icons (Lucide style — đồng bộ với frontend/customer/app.js) ---
 const SVG_ICONS = {
@@ -17,6 +59,7 @@ const syncStatusTextEl = document.getElementById("sync-status-text");
 const btnTogglePollEl = document.getElementById("btn-toggle-poll");
 const pollLabelEl = document.getElementById("poll-label");
 const btnRefreshEl = document.getElementById("btn-refresh");
+const btnLogoutEl = document.getElementById("btn-logout");
 const errorBannerEl = document.getElementById("error-banner");
 const errorBannerTextEl = document.getElementById("error-banner-text");
 
@@ -501,11 +544,11 @@ function renderOrdersTable(orders) {
 
 // --- API Actions ---
 async function fetchDashboard() {
-  if (isFetching) return;
+  if (!authSession || isFetching) return;
   isFetching = true;
 
   try {
-    const res = await fetch(`${API_BASE_URL}/dashboard/summary`);
+    const res = await authFetch(`${API_BASE_URL}/dashboard/summary`);
     const data = await res.json().catch(() => ({}));
 
     if (!res.ok) {
@@ -539,7 +582,7 @@ async function fetchDashboard() {
 async function handleOrderStatusChange(orderId, nextStatus, buttonEl) {
   buttonEl.disabled = true;
   try {
-    const res = await fetch(
+    const res = await authFetch(
       `${API_BASE_URL}/orders/${encodeURIComponent(orderId)}/status`,
       {
         method: "PATCH",
@@ -567,7 +610,7 @@ async function handleOrderStatusChange(orderId, nextStatus, buttonEl) {
 async function handleReconcilePayment(orderId, fullAmount, buttonEl) {
   buttonEl.disabled = true;
   try {
-    const res = await fetch(
+    const res = await authFetch(
       `${API_BASE_URL}/orders/${encodeURIComponent(orderId)}/payment`,
       {
         method: "PATCH",
@@ -606,7 +649,7 @@ function renderPromoStatus(promo) {
 
 async function fetchActivePromoStatus() {
   try {
-    const res = await fetch(`${API_BASE_URL}/promotions/latest?admin=true`);
+    const res = await authFetch(`${API_BASE_URL}/promotions/latest`);
     if (!res.ok) return;
     const promo = await res.json();
     renderPromoStatus(promo);
@@ -632,7 +675,7 @@ async function handleBroadcastPromo(event) {
 
   btnBroadcastEl.disabled = true;
   try {
-    const res = await fetch(`${API_BASE_URL}/promotions/broadcast`, {
+    const res = await authFetch(`${API_BASE_URL}/promotions/broadcast`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -666,7 +709,7 @@ async function handleBroadcastPromo(event) {
 async function handleClearPromo() {
   btnClearPromoEl.disabled = true;
   try {
-    const res = await fetch(`${API_BASE_URL}/promotions/clear`, { method: "POST" });
+    const res = await authFetch(`${API_BASE_URL}/promotions/clear`, { method: "POST" });
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}`);
     }
@@ -685,6 +728,16 @@ async function handleClearPromo() {
 btnRefreshEl.addEventListener("click", () => {
   fetchDashboard();
 });
+
+if (btnLogoutEl) {
+  btnLogoutEl.addEventListener("click", () => {
+    if (pollTimerId) {
+      clearInterval(pollTimerId);
+      pollTimerId = null;
+    }
+    redirectToLogin();
+  });
+}
 
 btnTogglePollEl.addEventListener("click", () => {
   isPollingEnabled = !isPollingEnabled;
@@ -745,5 +798,7 @@ document.addEventListener("click", (event) => {
 });
 
 // --- Initialize ---
-fetchDashboard();
-pollTimerId = setInterval(fetchDashboard, POLL_INTERVAL_MS);
+if (authSession) {
+  fetchDashboard();
+  pollTimerId = setInterval(fetchDashboard, POLL_INTERVAL_MS);
+}

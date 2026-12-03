@@ -1,5 +1,9 @@
-const API_BASE_URL = "http://127.0.0.1:8000";
+const API_BASE_URL =
+  window.location.protocol.startsWith("http") && window.location.port === "8000"
+    ? window.location.origin
+    : "http://127.0.0.1:8000";
 
+const AUTH_STORAGE_KEY = "momo_auth_session";
 const SESSION_STORAGE_KEY = "momo_b2c_session_id";
 const PROMO_POLL_INTERVAL_MS = 4000;
 const QR_EXPIRE_SECONDS = 5 * 60;
@@ -9,8 +13,10 @@ const chatMessagesEl = document.getElementById("chat-messages");
 const chatFormEl = document.getElementById("chat-form");
 const chatInputEl = document.getElementById("chat-input");
 const btnSendEl = document.getElementById("btn-send");
-const personaSelectEl = document.getElementById("persona-select");
+const userIdentityEl = document.getElementById("user-identity");
+const userCityPillEl = document.getElementById("user-city-pill");
 const btnResetEl = document.getElementById("btn-reset");
+const btnLogoutEl = document.getElementById("btn-logout");
 
 const promoBannerEl = document.getElementById("promo-banner");
 const promoTitleEl = document.getElementById("promo-title");
@@ -31,13 +37,65 @@ const SVG_ICONS = {
   truck: `<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2"/><path d="M15 18H9"/><path d="M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.624l-3.48-4.35A1 1 0 0 0 17.52 8H14"/><circle cx="17" cy="18" r="2"/><circle cx="7" cy="18" r="2"/></svg>`,
 };
 
-// --- State ---
+// --- Auth Session & State ---
+function loadCustomerSession() {
+  try {
+    const parsed = JSON.parse(sessionStorage.getItem(AUTH_STORAGE_KEY) || "null");
+    if (parsed && parsed.token && parsed.role === "customer" && parsed.user) {
+      return parsed;
+    }
+  } catch {
+    // Dữ liệu session bị hỏng
+  }
+  return null;
+}
+
+function redirectToLogin() {
+  sessionStorage.removeItem(AUTH_STORAGE_KEY);
+  sessionStorage.removeItem(SESSION_STORAGE_KEY);
+  window.location.replace("../login/index.html");
+}
+
+const authSession = loadCustomerSession();
+if (!authSession) {
+  redirectToLogin();
+}
+
+let currentUser = (authSession && authSession.user) || {};
 let sessionId = getOrCreateSessionId();
 let isSending = false;
 let lastSeenPromoId = null;
 let currentPromo = null;
+let promoPollTimerId = null;
 const activeQrTimers = new Set();
 const qrCardRegistry = new Map();
+
+function renderUserHeader() {
+  if (!userIdentityEl) return;
+  const name = currentUser.customer_name || "Khách hàng";
+  const phone = currentUser.customer_phone || "";
+  userIdentityEl.textContent = phone ? `${name} · ${phone}` : name;
+  if (userCityPillEl) {
+    if (currentUser.default_city) {
+      userCityPillEl.textContent = currentUser.default_city;
+      userCityPillEl.classList.remove("hidden");
+    } else {
+      userCityPillEl.classList.add("hidden");
+    }
+  }
+}
+
+async function authFetch(url, options = {}) {
+  const headers = {
+    ...(options.headers || {}),
+    Authorization: `Bearer ${authSession ? authSession.token : ""}`,
+  };
+  const res = await fetch(url, { ...options, headers });
+  if (res.status === 401 || res.status === 403) {
+    redirectToLogin();
+  }
+  return res;
+}
 
 // --- Helpers ---
 function generateSessionId() {
@@ -45,10 +103,10 @@ function generateSessionId() {
 }
 
 function getOrCreateSessionId() {
-  let saved = localStorage.getItem(SESSION_STORAGE_KEY);
+  let saved = sessionStorage.getItem(SESSION_STORAGE_KEY);
   if (!saved) {
     saved = generateSessionId();
-    localStorage.setItem(SESSION_STORAGE_KEY, saved);
+    sessionStorage.setItem(SESSION_STORAGE_KEY, saved);
   }
   return saved;
 }
@@ -217,9 +275,9 @@ async function notifyAiOrderExpired(orderId) {
   btnSendEl.disabled = true;
   appendTypingIndicator();
 
-  const selectedPhone = personaSelectEl.value || null;
+  const selectedPhone = currentUser.customer_phone || null;
   try {
-    const res = await fetch(`${API_BASE_URL}/chat`, {
+    const res = await authFetch(`${API_BASE_URL}/chat`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -250,7 +308,7 @@ async function handleQrExpired(orderId) {
   if (!entry || entry.paid || entry.revoked) return;
 
   try {
-    const res = await fetch(
+    const res = await authFetch(
       `${API_BASE_URL}/orders/${encodeURIComponent(orderId)}/revoke`,
       { method: "POST" }
     );
@@ -625,7 +683,7 @@ async function simulatePayment(
   let isOrderPaid = false;
 
   try {
-    const res = await fetch(
+    const res = await authFetch(
       `${API_BASE_URL}/orders/${encodeURIComponent(orderId)}/payment`,
       {
         method: "PATCH",
@@ -697,10 +755,10 @@ async function sendMessage(text) {
   chatInputEl.value = "";
   appendTypingIndicator();
 
-  const selectedPhone = personaSelectEl.value || null;
+  const selectedPhone = currentUser.customer_phone || null;
 
   try {
-    const res = await fetch(`${API_BASE_URL}/chat`, {
+    const res = await authFetch(`${API_BASE_URL}/chat`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -752,7 +810,7 @@ async function resetChat() {
   qrCardRegistry.clear();
 
   try {
-    await fetch(
+    await authFetch(
       `${API_BASE_URL}/chat/reset?session_id=${encodeURIComponent(sessionId)}`,
       { method: "POST" }
     );
@@ -761,25 +819,46 @@ async function resetChat() {
   }
 
   sessionId = generateSessionId();
-  localStorage.setItem(SESSION_STORAGE_KEY, sessionId);
+  sessionStorage.setItem(SESSION_STORAGE_KEY, sessionId);
   chatMessagesEl.innerHTML = "";
   showWelcomeMessage();
 }
 
+async function logoutCustomer() {
+  if (promoPollTimerId) {
+    clearInterval(promoPollTimerId);
+    promoPollTimerId = null;
+  }
+  activeQrTimers.forEach((id) => clearInterval(id));
+  activeQrTimers.clear();
+  qrCardRegistry.clear();
+
+  try {
+    await fetch(
+      `${API_BASE_URL}/chat/reset?session_id=${encodeURIComponent(sessionId)}`,
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${authSession ? authSession.token : ""}` },
+      }
+    );
+  } catch {
+    // Bỏ qua lỗi mạng khi thoát phiên
+  }
+  redirectToLogin();
+}
+
 function showWelcomeMessage() {
+  const name = currentUser.customer_name ? ` **${currentUser.customer_name}**` : " anh/chị";
   appendMessage(
     "bot",
-    "Xin chào anh/chị! Em là **Trợ lý AI của MoMo Demo Shop**.\nEm có thể giúp anh/chị kiểm tra tồn kho thực tế, tư vấn sản phẩm và tạo đơn thanh toán **VietQR động** nhanh chóng. Anh/chị đang quan tâm sản phẩm nào ạ?"
+    `Xin chào${name}! Em là **Trợ lý AI của MoMo Demo Shop**.\nEm có thể giúp anh/chị kiểm tra tồn kho thực tế, tư vấn sản phẩm và tạo đơn thanh toán **VietQR động** nhanh chóng. Anh/chị đang quan tâm sản phẩm nào ạ?`
   );
 }
 
 // --- Luồng API 3: PR / Re-marketing (Polling 4s GET /promotions/latest — do Quản lý phát) ---
 async function pollLatestPromotion() {
-  const phone = personaSelectEl.value;
-  const query = phone ? `?phone=${encodeURIComponent(phone)}` : "";
-
   try {
-    const res = await fetch(`${API_BASE_URL}/promotions/latest${query}`);
+    const res = await authFetch(`${API_BASE_URL}/promotions/latest`);
     if (!res.ok) return;
 
     const promo = await res.json();
@@ -829,6 +908,9 @@ document.querySelectorAll(".chip").forEach((chip) => {
 });
 
 btnResetEl.addEventListener("click", resetChat);
+if (btnLogoutEl) {
+  btnLogoutEl.addEventListener("click", logoutCustomer);
+}
 
 btnClosePromoEl.addEventListener("click", () => {
   promoBannerEl.classList.add("hidden");
@@ -845,12 +927,28 @@ btnUsePromoEl.addEventListener("click", () => {
   );
 });
 
-personaSelectEl.addEventListener("change", () => {
-  lastSeenPromoId = null;
-  pollLatestPromotion();
-});
-
 // --- Khởi chạy ---
-showWelcomeMessage();
-pollLatestPromotion();
-setInterval(pollLatestPromotion, PROMO_POLL_INTERVAL_MS);
+async function initCustomerApp() {
+  if (!authSession) return;
+  renderUserHeader();
+
+  try {
+    const meRes = await authFetch(`${API_BASE_URL}/auth/me`);
+    if (!meRes.ok) return;
+    const meData = await meRes.json();
+    if (meData.role !== "customer") {
+      redirectToLogin();
+      return;
+    }
+    currentUser = meData.user || currentUser;
+    renderUserHeader();
+  } catch {
+    // Vẫn cho phép khởi tạo UI từ phiên đã lưu nếu mạng tạm gián đoạn
+  }
+
+  showWelcomeMessage();
+  pollLatestPromotion();
+  promoPollTimerId = setInterval(pollLatestPromotion, PROMO_POLL_INTERVAL_MS);
+}
+
+initCustomerApp();

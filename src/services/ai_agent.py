@@ -171,9 +171,10 @@ def _build_tools(session_id: str):
             for i in (items or [])
         ]
 
+        effective_phone = (SESSION_PHONES.get(session_id) or customer_phone).strip()
         try:
             order_req = OrderCreate(
-                customer_phone=customer_phone.strip(),
+                customer_phone=effective_phone,
                 customer_name=customer_name.strip(),
                 delivery_city=delivery_city.strip(),
                 delivery_address=delivery_address.strip(),
@@ -231,7 +232,7 @@ def _build_tools(session_id: str):
             }
 
         try:
-            cancel_pending_momo_order(target_id)
+            cancel_pending_momo_order(target_id, owner_phone=SESSION_PHONES.get(session_id))
         except HTTPException as exc:
             return {"success": False, "error": str(exc.detail)}
 

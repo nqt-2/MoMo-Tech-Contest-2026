@@ -1,7 +1,8 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 import gspread
 
 from src.db.sheets import get_all_customers, get_all_orders, get_all_products, safe_int
+from src.routers.auth import require_admin
 
 router = APIRouter(tags=["Dashboard B2B"])
 
@@ -107,7 +108,7 @@ def build_charts(orders: list[dict]) -> dict:
     }
 
 
-@router.get("/dashboard/summary")
+@router.get("/dashboard/summary", dependencies=[Depends(require_admin)])
 def get_dashboard_summary() -> dict:
     try:
         orders = get_all_orders()

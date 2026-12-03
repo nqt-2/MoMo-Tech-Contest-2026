@@ -1,12 +1,14 @@
 from datetime import datetime, timedelta
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 import gspread
 from pydantic import BaseModel, Field
 
 from src.db.sheets import get_all_orders, get_all_products
+from src.routers.auth import get_current_principal, require_admin, require_customer
 from src.routers.orders import clear_promo_discounts, register_promo_discount
 from src.schemas import ChatRequest, ChatResponse, PromoMessage
 from src.services.ai_agent import (
+    SESSION_PHONES,
     chat_with_agent,
     reset_session,
 )
@@ -27,13 +29,20 @@ class PromoCreateRequest(BaseModel):
 
 
 @router.post("/chat", response_model=ChatResponse)
-def post_chat(payload: ChatRequest) -> ChatResponse:
+def post_chat(
+    payload: ChatRequest,
+    principal: dict = Depends(require_customer),
+) -> ChatResponse:
     """API chính để khung chat B2C gửi tin nhắn của khách lên Gemini Agent."""
+    logged_in_phone = principal["sub"]
+    owner_phone = SESSION_PHONES.get(payload.session_id)
+    if owner_phone and owner_phone != logged_in_phone:
+        raise HTTPException(status_code=403, detail="Phiên hội thoại không thuộc tài khoản đang đăng nhập.")
     try:
         return chat_with_agent(
             session_id=payload.session_id,
             user_message=payload.message,
-            customer_phone=payload.customer_phone,
+            customer_phone=logged_in_phone,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -42,13 +51,19 @@ def post_chat(payload: ChatRequest) -> ChatResponse:
 
 
 @router.post("/chat/reset")
-def post_reset_chat(session_id: str) -> dict:
+def post_reset_chat(
+    session_id: str,
+    principal: dict = Depends(require_customer),
+) -> dict:
     """Xóa bộ nhớ hội thoại của session_id để bắt đầu phiên tư vấn mới."""
+    owner_phone = SESSION_PHONES.get(session_id)
+    if owner_phone and owner_phone != principal["sub"]:
+        raise HTTPException(status_code=403, detail="Không thể đặt lại phiên hội thoại của khách khác.")
     reset_session(session_id)
     return {"status": "reset_ok", "session_id": session_id}
 
 
-@router.get("/chat/mock-state")
+@router.get("/chat/mock-state", dependencies=[Depends(require_admin)])
 def get_mock_state() -> dict:
     """API tiện ích để kiểm tra tồn kho và các đơn hàng hiện tại trên Google Sheets."""
     try:
@@ -57,7 +72,7 @@ def get_mock_state() -> dict:
         raise HTTPException(status_code=503, detail="Failed to read data from Google Sheets") from exc
 
 
-@router.post("/promotions/broadcast", response_model=PromoMessage)
+@router.post("/promotions/broadcast", response_model=PromoMessage, dependencies=[Depends(require_admin)])
 def broadcast_promotion(payload: PromoCreateRequest) -> PromoMessage:
     """Trigger phát tin nhắn PR/Re-marketing từ Dashboard B2B kèm thời hạn."""
     global LATEST_PROMO, LATEST_PROMO_EXPIRES_AT
@@ -84,7 +99,7 @@ def broadcast_promotion(payload: PromoCreateRequest) -> PromoMessage:
     return LATEST_PROMO
 
 
-@router.post("/promotions/clear")
+@router.post("/promotions/clear", dependencies=[Depends(require_admin)])
 def clear_promotion() -> dict:
     """Quản lý chủ động tắt chương trình khuyến mãi và vô hiệu hóa các mã đang mở."""
     global LATEST_PROMO, LATEST_PROMO_EXPIRES_AT
@@ -95,7 +110,10 @@ def clear_promotion() -> dict:
 
 
 @router.get("/promotions/latest", response_model=PromoMessage | None)
-def get_latest_promotion(phone: str | None = None, admin: bool = False) -> PromoMessage | None:
+def get_latest_promotion(
+    phone: str | None = None,
+    principal: dict = Depends(get_current_principal),
+) -> PromoMessage | None:
     """Giao diện Chatbot B2C / Dashboard gọi để kiểm tra khuyến mãi đang còn hiệu lực."""
     global LATEST_PROMO, LATEST_PROMO_EXPIRES_AT
     if LATEST_PROMO is None:
@@ -105,6 +123,8 @@ def get_latest_promotion(phone: str | None = None, admin: bool = False) -> Promo
         LATEST_PROMO_EXPIRES_AT = None
         clear_promo_discounts()
         return None
-    if not admin and LATEST_PROMO.target_phone and LATEST_PROMO.target_phone != phone:
+    is_admin = principal["role"] == "admin"
+    effective_phone = phone if is_admin else principal["sub"]
+    if not is_admin and LATEST_PROMO.target_phone and LATEST_PROMO.target_phone != effective_phone:
         return None
     return LATEST_PROMO

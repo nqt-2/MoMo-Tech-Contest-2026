@@ -52,3 +52,21 @@ class PromoMessage(BaseModel):
     target_phone: str | None = None
     created_at: str
     expires_at: str | None = None
+
+
+class LoginRequest(BaseModel):
+    identifier: str = Field(..., min_length=1, description="SĐT khách hàng hoặc tài khoản Admin")
+    password: str = Field(..., min_length=1)
+
+
+class RegisterRequest(BaseModel):
+    customer_phone: str = Field(pattern=r"^0\d{9}$")
+    customer_name: str = Field(min_length=1, max_length=100)
+    default_city: str = Field(min_length=1, max_length=80)
+    password: str = Field(min_length=6, max_length=128)
+
+
+class AuthResponse(BaseModel):
+    token: str
+    role: Literal["admin", "customer"]
+    user: dict
