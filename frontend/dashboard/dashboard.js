@@ -35,8 +35,11 @@ const promoFormEl = document.getElementById("promo-form");
 const promoTitleInputEl = document.getElementById("promo-title-input");
 const promoCodeInputEl = document.getElementById("promo-code-input");
 const promoTargetSelectEl = document.getElementById("promo-target-select");
+const promoDurationInputEl = document.getElementById("promo-duration-input");
 const promoContentInputEl = document.getElementById("promo-content-input");
 const btnBroadcastEl = document.getElementById("btn-broadcast");
+const btnClearPromoEl = document.getElementById("btn-clear-promo");
+const promoStatusBadgeEl = document.getElementById("promo-status-badge");
 const promoFeedbackEl = document.getElementById("promo-feedback");
 
 const mismatchBadgeEl = document.getElementById("mismatch-badge");
@@ -284,8 +287,14 @@ function renderMismatchTable(mismatchOrders) {
   mismatchTableWrapEl.classList.remove("hidden");
 
   mismatchTbodyEl.innerHTML = mismatchOrders
-    .map(
-      (o) => `
+    .map((o) => {
+      const overpaid = Number(o.overpaid || 0);
+      const diffCell =
+        overpaid > 0
+          ? `<td class="num text-warn"><strong>+${formatVND(overpaid)} (Dư)</strong></td>`
+          : `<td class="num text-danger"><strong>-${formatVND(o.shortfall)}</strong></td>`;
+
+      return `
       <tr>
         <td>
           <div class="cell-primary">${escapeHtml(o.order_id)}</div>
@@ -297,7 +306,7 @@ function renderMismatchTable(mismatchOrders) {
         </td>
         <td class="num cell-primary">${formatVND(o.total_amount)}</td>
         <td class="num">${formatVND(o.paid_amount)}</td>
-        <td class="num text-danger"><strong>-${formatVND(o.shortfall)}</strong></td>
+        ${diffCell}
         <td class="actions-col">
           <button
             type="button"
@@ -311,8 +320,8 @@ function renderMismatchTable(mismatchOrders) {
           </button>
         </td>
       </tr>
-    `
-    )
+    `;
+    })
     .join("");
 }
 
@@ -352,7 +361,7 @@ function updateFilterCounts(orders) {
     (o) => o.risk_score === "Red" && o.order_status === "Pending"
   ).length;
   document.getElementById("count-mismatch").textContent = orders.filter(
-    (o) => o.payment_status === "Mismatch"
+    (o) => o.payment_status === "Mismatch" && o.order_status !== "Cancelled"
   ).length;
   document.getElementById("count-pending").textContent = orders.filter(
     (o) => o.order_status === "Pending"
@@ -370,7 +379,7 @@ function matchesActiveFilter(order) {
     return order.risk_score === "Red" && order.order_status === "Pending";
   }
   if (activeFilter === "MISMATCH") {
-    return order.payment_status === "Mismatch";
+    return order.payment_status === "Mismatch" && order.order_status !== "Cancelled";
   }
   if (activeFilter === "PENDING") {
     return order.order_status === "Pending";
@@ -389,7 +398,7 @@ function renderRowActions(order) {
   const status = String(order.order_status || "Pending");
   const buttons = [];
 
-  if (order.payment_status === "Mismatch") {
+  if (order.payment_status === "Mismatch" && status !== "Cancelled") {
     buttons.push(`
       <button type="button" class="btn-sm btn-reconcile" data-action="reconcile" data-order-id="${oid}" data-amount="${Number(order.total_amount)}">
         ${SVG_ICONS.check}<span>Khớp tiền</span>
@@ -507,6 +516,7 @@ async function fetchDashboard() {
     renderMismatchTable(data.mismatch_orders || []);
     renderProductsTable(data.products || []);
     renderOrdersTable(data.orders || []);
+    fetchActivePromoStatus();
   } catch (err) {
     syncDotEl.classList.add("is-error");
     syncStatusTextEl.textContent = "Mất kết nối tới Backend FastAPI";
@@ -569,12 +579,40 @@ async function handleReconcilePayment(orderId, fullAmount, buttonEl) {
   }
 }
 
+function renderPromoStatus(promo) {
+  if (!promo || !promo.promo_id) {
+    promoStatusBadgeEl.className = "count-pill neutral";
+    promoStatusBadgeEl.textContent = "Đang tắt";
+    btnClearPromoEl.disabled = true;
+    return;
+  }
+  const codeLabel = promo.discount_code ? `Mã ${promo.discount_code}` : promo.title;
+  const expTime = promo.expires_at ? promo.expires_at.slice(11, 16) : "";
+  promoStatusBadgeEl.className = "count-pill ok";
+  promoStatusBadgeEl.textContent = expTime
+    ? `Đang bật: ${codeLabel} · đến ${expTime}`
+    : `Đang bật: ${codeLabel}`;
+  btnClearPromoEl.disabled = false;
+}
+
+async function fetchActivePromoStatus() {
+  try {
+    const res = await fetch(`${API_BASE_URL}/promotions/latest?admin=true`);
+    if (!res.ok) return;
+    const promo = await res.json();
+    renderPromoStatus(promo);
+  } catch {
+    // Bỏ qua lỗi mạng phụ khi đồng bộ nhãn khuyến mãi
+  }
+}
+
 async function handleBroadcastPromo(event) {
   event.preventDefault();
   const title = promoTitleInputEl.value.trim();
   const content = promoContentInputEl.value.trim();
   const discountCode = promoCodeInputEl.value.trim().toUpperCase() || null;
   const targetPhone = promoTargetSelectEl.value || null;
+  const durationMinutes = Math.max(1, Math.min(10080, Number(promoDurationInputEl.value) || 60));
 
   if (!title || !content) {
     promoFeedbackEl.className = "feedback-box err";
@@ -593,6 +631,7 @@ async function handleBroadcastPromo(event) {
         content,
         discount_code: discountCode,
         target_phone: targetPhone,
+        duration_minutes: durationMinutes,
       }),
     });
     const data = await res.json().catch(() => ({}));
@@ -600,17 +639,36 @@ async function handleBroadcastPromo(event) {
       throw new Error(data.detail || `HTTP ${res.status}`);
     }
 
+    renderPromoStatus(data);
     const targetLabel = targetPhone ? `SĐT ${targetPhone}` : "tất cả khách hàng";
     promoFeedbackEl.className = "feedback-box ok";
-    promoFeedbackEl.textContent = `Đã phát "${data.title}" (${discountCode || "không mã"}) tới ${targetLabel}!`;
+    promoFeedbackEl.textContent = `Đã bật "${data.title}" (${discountCode || "không mã"}) tới ${targetLabel} trong ${durationMinutes} phút (hết hạn ${data.expires_at || ""})!`;
     promoFeedbackEl.classList.remove("hidden");
-    showToast("Đã phát thông báo PR sang khung Chat B2C!");
+    showToast("Đã bật khuyến mãi và phát PR sang khung Chat B2C!");
   } catch (err) {
     promoFeedbackEl.className = "feedback-box err";
     promoFeedbackEl.textContent = `Lỗi phát thông báo: ${err.message}`;
     promoFeedbackEl.classList.remove("hidden");
   } finally {
     btnBroadcastEl.disabled = false;
+  }
+}
+
+async function handleClearPromo() {
+  btnClearPromoEl.disabled = true;
+  try {
+    const res = await fetch(`${API_BASE_URL}/promotions/clear`, { method: "POST" });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    renderPromoStatus(null);
+    promoFeedbackEl.className = "feedback-box";
+    promoFeedbackEl.textContent = "Đã tắt chương trình khuyến mãi và vô hiệu hóa mã giảm giá.";
+    promoFeedbackEl.classList.remove("hidden");
+    showToast("Đã tắt chương trình khuyến mãi.");
+  } catch (err) {
+    btnClearPromoEl.disabled = false;
+    showToast(`Lỗi tắt khuyến mãi: ${err.message}`, true);
   }
 }
 
@@ -644,6 +702,7 @@ document.querySelectorAll(".preset-chip").forEach((chip) => {
 });
 
 promoFormEl.addEventListener("submit", handleBroadcastPromo);
+btnClearPromoEl.addEventListener("click", handleClearPromo);
 
 document.querySelectorAll(".filter-chip").forEach((chip) => {
   chip.addEventListener("click", () => {

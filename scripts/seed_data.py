@@ -90,9 +90,9 @@ def generate_orders(n_orders=30):
         else:
             city = customer["city"]
             method = random.choice(["MoMo", "COD"])
-            payment_status = "Paid" if method == "MoMo" else "Pending"
-            paid = total_amt if payment_status == "Paid" else 0
             order_status = "Pending" if is_recent else random.choice(["Completed", "Completed", "Cancelled"])
+            payment_status = "Paid" if (method == "MoMo" or order_status == "Completed") else "Pending"
+            paid = total_amt if payment_status == "Paid" else 0
             risk_score = "Yellow" if (method == "COD" and total_amt >= 600000) else "Green"
 
         orders.append({

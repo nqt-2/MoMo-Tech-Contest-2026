@@ -42,6 +42,7 @@ class ChatResponse(BaseModel):
     reply: str
     vietqr: VietQRData | None = None #Chỉ có dữ liệu khi vừa chốt đơn MoMo, còn lại sẽ là None
     order_summary: dict | None = None #Tóm tắt đơn hàng vừa tạo (nếu có)
+    cancelled_order_id: str | None = None #Mã đơn MoMo vừa được AI thu hồi (nếu có)
 
 class PromoMessage(BaseModel):
     promo_id: str
@@ -50,3 +51,4 @@ class PromoMessage(BaseModel):
     discount_code: str | None = None
     target_phone: str | None = None
     created_at: str
+    expires_at: str | None = None

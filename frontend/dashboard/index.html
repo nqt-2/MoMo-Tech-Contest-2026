@@ -183,8 +183,9 @@
         <div class="panel-header">
           <div>
             <h2>Phát Chiến dịch PR &amp; Re-marketing</h2>
-            <p class="panel-subtitle">Gửi popup ưu đãi sang khung Chat B2C và tự động kích hoạt mã giảm giá</p>
+            <p class="panel-subtitle">Bật/tắt khuyến mãi sang khung Chat B2C kèm thời hạn (mặc định 60 phút)</p>
           </div>
+          <span id="promo-status-badge" class="count-pill neutral">Đang tắt</span>
         </div>
 
         <div class="promo-presets" aria-label="Mẫu chiến dịch nhanh">
@@ -241,15 +242,29 @@
             </div>
           </div>
 
-          <div class="field">
-            <label for="promo-target-select">Khách hàng nhận thông báo</label>
-            <div class="select-wrap">
-              <select id="promo-target-select">
-                <option value="">Tất cả khách hàng đang mở khung Chat</option>
-              </select>
-              <svg class="icon icon-xs select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="m6 9 6 6 6-6" />
-              </svg>
+          <div class="form-row-2">
+            <div class="field">
+              <label for="promo-target-select">Khách hàng nhận thông báo</label>
+              <div class="select-wrap">
+                <select id="promo-target-select">
+                  <option value="">Tất cả khách hàng đang mở khung Chat</option>
+                </select>
+                <svg class="icon icon-xs select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m6 9 6 6 6-6" />
+                </svg>
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="promo-duration-input">Thời hạn (phút)</label>
+              <input
+                id="promo-duration-input"
+                type="number"
+                min="1"
+                max="10080"
+                value="60"
+                required
+              />
             </div>
           </div>
 
@@ -263,13 +278,19 @@
             >Giảm 20% cho đơn hàng đặt hôm nay và thanh toán qua VietQR MoMo.</textarea>
           </div>
 
-          <button id="btn-broadcast" type="submit" class="btn-primary-gradient">
-            <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M3.714 3.048a.498.498 0 0 0-.683.627l2.843 7.627a2 2 0 0 1 0 1.396l-2.842 7.627a.498.498 0 0 0 .682.627l18-8.5a.5.5 0 0 0 0-.904z" />
-              <path d="M6 12h16" />
-            </svg>
-            <span>Phát thông báo PR sang Chat B2C</span>
-          </button>
+          <div class="promo-btn-row">
+            <button id="btn-broadcast" type="submit" class="btn-primary-gradient">
+              <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3.714 3.048a.498.498 0 0 0-.683.627l2.843 7.627a2 2 0 0 1 0 1.396l-2.842 7.627a.498.498 0 0 0 .682.627l18-8.5a.5.5 0 0 0 0-.904z" />
+                <path d="M6 12h16" />
+              </svg>
+              <span>Bật &amp; Phát PR</span>
+            </button>
+
+            <button id="btn-clear-promo" type="button" class="btn-secondary-danger" disabled>
+              <span>Tắt khuyến mãi</span>
+            </button>
+          </div>
 
           <div id="promo-feedback" class="feedback-box hidden" role="status" aria-live="polite"></div>
         </form>

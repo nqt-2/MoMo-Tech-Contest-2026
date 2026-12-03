@@ -2,7 +2,7 @@ const API_BASE_URL = "http://127.0.0.1:8000";
 
 const SESSION_STORAGE_KEY = "momo_b2c_session_id";
 const PROMO_POLL_INTERVAL_MS = 4000;
-const QR_EXPIRE_SECONDS = 15 * 60;
+const QR_EXPIRE_SECONDS = 5 * 60;
 
 // --- DOM Elements ---
 const chatMessagesEl = document.getElementById("chat-messages");
@@ -10,7 +10,6 @@ const chatFormEl = document.getElementById("chat-form");
 const chatInputEl = document.getElementById("chat-input");
 const btnSendEl = document.getElementById("btn-send");
 const personaSelectEl = document.getElementById("persona-select");
-const btnTestPrEl = document.getElementById("btn-test-pr");
 const btnResetEl = document.getElementById("btn-reset");
 
 const promoBannerEl = document.getElementById("promo-banner");
@@ -38,6 +37,7 @@ let isSending = false;
 let lastSeenPromoId = null;
 let currentPromo = null;
 const activeQrTimers = new Set();
+const qrCardRegistry = new Map();
 
 // --- Helpers ---
 function generateSessionId() {
@@ -173,15 +173,119 @@ function removeTypingIndicator() {
 }
 
 // --- Render VietQR Digital Payment Receipt Card ---
-function startQrCountdown(timerEl) {
+function revokeQrCard(orderId, reasonText = "Đơn hàng đã hủy · Mã VietQR đã thu hồi.") {
+  const entry = qrCardRegistry.get(orderId);
+  if (!entry || entry.paid || entry.revoked) return false;
+
+  entry.revoked = true;
+  clearInterval(entry.timerId);
+  activeQrTimers.delete(entry.timerId);
+
+  entry.card.classList.add("is-revoked");
+  entry.timerEl.classList.add("is-expired");
+  entry.timerEl.innerHTML = `${SVG_ICONS.clock}<span>Đã thu hồi</span>`;
+
+  if (entry.overlayEl) {
+    entry.overlayEl.classList.remove("hidden");
+  }
+  if (entry.captionEl) {
+    entry.captionEl.textContent = "Mã QR này đã bị thu hồi, vui lòng không chuyển khoản.";
+  }
+
+  entry.buttons.forEach((btn) => {
+    btn.disabled = true;
+  });
+  entry.copyButtons.forEach((btn) => {
+    btn.disabled = true;
+  });
+
+  entry.statusBox.className = "payment-status-box error";
+  entry.statusBox.textContent = reasonText;
+  scrollToBottom();
+  return true;
+}
+
+async function notifyAiOrderExpired(orderId) {
+  const fallbackMsg = `Mã VietQR của đơn **${orderId}** đã hết hạn sau 5 phút nên em đã thu hồi đơn và hoàn lại kho ạ. Anh/chị nhắn lại giúp em nếu muốn tạo mã mới hoặc đổi sang sản phẩm khác nhé!`;
+  if (isSending) {
+    appendMessage("bot", fallbackMsg);
+    return;
+  }
+
+  isSending = true;
+  chatInputEl.disabled = true;
+  btnSendEl.disabled = true;
+  appendTypingIndicator();
+
+  const selectedPhone = personaSelectEl.value || null;
+  try {
+    const res = await fetch(`${API_BASE_URL}/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        session_id: sessionId,
+        message: `[Hệ thống: Mã VietQR của đơn ${orderId} đã hết hạn thanh toán sau 5 phút và đã được tự động thu hồi, hoàn kho. Hãy thông báo ngắn gọn cho khách và hỏi khách có muốn đặt lại hoặc tư vấn sản phẩm khác không.]`,
+        customer_phone: selectedPhone,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    removeTypingIndicator();
+    if (res.ok && data.reply) {
+      appendMessage("bot", data.reply);
+    } else {
+      appendMessage("bot", fallbackMsg);
+    }
+  } catch {
+    removeTypingIndicator();
+    appendMessage("bot", fallbackMsg);
+  } finally {
+    isSending = false;
+    chatInputEl.disabled = false;
+    btnSendEl.disabled = false;
+  }
+}
+
+async function handleQrExpired(orderId) {
+  const entry = qrCardRegistry.get(orderId);
+  if (!entry || entry.paid || entry.revoked) return;
+
+  try {
+    const res = await fetch(
+      `${API_BASE_URL}/orders/${encodeURIComponent(orderId)}/revoke`,
+      { method: "POST" }
+    );
+    if (res.status === 400) {
+      // Đơn vừa được thanh toán hoặc duyệt trên Dashboard ngay trước khi hết giờ
+      entry.paid = true;
+      clearInterval(entry.timerId);
+      activeQrTimers.delete(entry.timerId);
+      entry.timerEl.innerHTML = `${SVG_ICONS.check}<span>Đã xử lý</span>`;
+      entry.buttons.forEach((btn) => {
+        btn.disabled = true;
+      });
+      return;
+    }
+  } catch {
+    // Nếu mạng chập chờn vẫn khóa thẻ QR ở phía khách để tránh chuyển khoản nhầm
+  }
+
+  const didRevoke = revokeQrCard(
+    orderId,
+    "Mã VietQR đã hết hạn sau 5 phút · Đơn hàng đã tự động thu hồi."
+  );
+  if (didRevoke) {
+    await notifyAiOrderExpired(orderId);
+  }
+}
+
+function startQrCountdown(orderId, timerEl) {
   let remaining = QR_EXPIRE_SECONDS;
   const intervalId = setInterval(() => {
     remaining -= 1;
     if (remaining <= 0) {
       clearInterval(intervalId);
       activeQrTimers.delete(intervalId);
-      timerEl.classList.add("is-expired");
-      timerEl.innerHTML = `${SVG_ICONS.clock}<span>Hết hạn</span>`;
+      handleQrExpired(orderId);
       return;
     }
     timerEl.innerHTML = `${SVG_ICONS.clock}<span>${formatCountdown(remaining)}</span>`;
@@ -200,7 +304,10 @@ function appendVietQRCard(vietqr, orderSummary = null) {
   row.appendChild(avatar);
 
   const expectedAmount = Number(vietqr.amount);
-  const shortAmount = Math.max(1000, expectedAmount - 50000);
+  const shortAmount =
+    expectedAmount > 50000
+      ? expectedAmount - 50000
+      : Math.max(1, Math.floor(expectedAmount / 2));
 
   let itemsSummaryHtml = "";
   if (orderSummary && Array.isArray(orderSummary.items) && orderSummary.items.length > 0) {
@@ -238,6 +345,7 @@ function appendVietQRCard(vietqr, orderSummary = null) {
           alt="Mã VietQR thanh toán cho đơn ${escapeHtml(vietqr.order_id)}"
           loading="lazy"
         />
+        <div class="qr-revoked-overlay hidden">Đã thu hồi / Hết hạn</div>
       </div>
       <p class="qr-caption">Quét mã bằng ứng dụng MoMo hoặc app ngân hàng bất kỳ</p>
     </div>
@@ -314,9 +422,9 @@ function appendVietQRCard(vietqr, orderSummary = null) {
     qrImg.alt = "Không tải được ảnh VietQR. Vui lòng kiểm tra kết nối mạng.";
   });
 
-  // Start 15:00 countdown
+  // Start 05:00 countdown
   const timerEl = card.querySelector(".receipt-timer");
-  const timerId = startQrCountdown(timerEl);
+  const timerId = startQrCountdown(vietqr.order_id, timerEl);
 
   // Copy buttons
   const btnCopyAccount = card.querySelector("[data-copy-account]");
@@ -332,6 +440,21 @@ function appendVietQRCard(vietqr, orderSummary = null) {
   const btnPaid = card.querySelector(".btn-sim-paid");
   const btnMismatch = card.querySelector(".btn-sim-mismatch");
   const statusBox = card.querySelector(".payment-status-box");
+  const overlayEl = card.querySelector(".qr-revoked-overlay");
+  const captionEl = card.querySelector(".qr-caption");
+
+  qrCardRegistry.set(vietqr.order_id, {
+    card,
+    timerId,
+    timerEl,
+    statusBox,
+    overlayEl,
+    captionEl,
+    buttons: [btnPaid, btnMismatch],
+    copyButtons: [btnCopyAccount, btnCopyInfo],
+    paid: false,
+    revoked: false,
+  });
 
   btnPaid.addEventListener("click", () => {
     simulatePayment(
@@ -481,6 +604,7 @@ async function simulatePayment(
 
   const isExact = Number(paidAmount) === Number(expectedAmount);
   const diffAmount = Math.abs(Number(expectedAmount) - Number(paidAmount));
+  let isOrderPaid = false;
 
   try {
     const res = await fetch(
@@ -495,6 +619,9 @@ async function simulatePayment(
     if (res.status === 404 || res.status === 405) {
       statusBox.className = `payment-status-box ${isExact ? "paid" : "mismatch"}`;
       if (isExact) {
+        isOrderPaid = true;
+        const reg = qrCardRegistry.get(orderId);
+        if (reg) reg.paid = true;
         clearInterval(timerId);
         activeQrTimers.delete(timerId);
         timerEl.innerHTML = `${SVG_ICONS.check}<span>Đã thanh toán (Demo)</span>`;
@@ -516,6 +643,9 @@ async function simulatePayment(
 
     statusBox.className = `payment-status-box ${isPaid ? "paid" : "mismatch"}`;
     if (isPaid) {
+      isOrderPaid = true;
+      const reg = qrCardRegistry.get(orderId);
+      if (reg) reg.paid = true;
       clearInterval(timerId);
       activeQrTimers.delete(timerId);
       timerEl.innerHTML = `${SVG_ICONS.check}<span>Đã thanh toán</span>`;
@@ -527,9 +657,11 @@ async function simulatePayment(
     statusBox.className = "payment-status-box error";
     statusBox.textContent = `Không thể gọi API đối soát: ${err.message}`;
   } finally {
-    buttons.forEach((btn) => {
-      btn.disabled = false;
-    });
+    if (!isOrderPaid) {
+      buttons.forEach((btn) => {
+        btn.disabled = false;
+      });
+    }
     scrollToBottom();
   }
 }
@@ -567,6 +699,13 @@ async function sendMessage(text) {
       throw new Error(data.detail || `Lỗi máy chủ (${res.status})`);
     }
 
+    if (data.cancelled_order_id) {
+      revokeQrCard(
+        data.cancelled_order_id,
+        "Đơn hàng đã thu hồi theo yêu cầu · Mã VietQR không còn hiệu lực."
+      );
+    }
+
     appendMessage("bot", data.reply || "Hệ thống không có phản hồi.");
 
     if (data.vietqr) {
@@ -592,6 +731,7 @@ async function sendMessage(text) {
 async function resetChat() {
   activeQrTimers.forEach((id) => clearInterval(id));
   activeQrTimers.clear();
+  qrCardRegistry.clear();
 
   try {
     await fetch(
@@ -615,7 +755,7 @@ function showWelcomeMessage() {
   );
 }
 
-// --- Luồng API 3: PR / Re-marketing (Polling 4s GET /promotions/latest & POST /promotions/broadcast) ---
+// --- Luồng API 3: PR / Re-marketing (Polling 4s GET /promotions/latest — do Quản lý phát) ---
 async function pollLatestPromotion() {
   const phone = personaSelectEl.value;
   const query = phone ? `?phone=${encodeURIComponent(phone)}` : "";
@@ -625,7 +765,14 @@ async function pollLatestPromotion() {
     if (!res.ok) return;
 
     const promo = await res.json();
-    if (!promo || !promo.promo_id) return;
+    if (!promo || !promo.promo_id) {
+      if (currentPromo !== null) {
+        currentPromo = null;
+        lastSeenPromoId = null;
+        promoBannerEl.classList.add("hidden");
+      }
+      return;
+    }
     if (promo.promo_id === lastSeenPromoId) return;
 
     lastSeenPromoId = promo.promo_id;
@@ -650,38 +797,6 @@ function renderPromoBanner(promo) {
   promoBannerEl.classList.remove("hidden");
 }
 
-async function triggerTestPromo() {
-  const phone = personaSelectEl.value || null;
-  btnTestPrEl.disabled = true;
-
-  try {
-    const res = await fetch(`${API_BASE_URL}/promotions/broadcast`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        title: "Flash Sale Tri Ân Khách MoMo",
-        content: "Giảm 20% cho đơn hàng đặt hôm nay và thanh toán qua VietQR MoMo.",
-        discount_code: "MOMO20",
-        target_phone: phone,
-      }),
-    });
-
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status}`);
-    }
-
-    await pollLatestPromotion();
-  } catch (err) {
-    appendMessage(
-      "bot",
-      `Không thể phát thông báo PR thử nghiệm: ${err.message}`,
-      true
-    );
-  } finally {
-    btnTestPrEl.disabled = false;
-  }
-}
-
 // --- Event Listeners ---
 chatFormEl.addEventListener("submit", (event) => {
   event.preventDefault();
@@ -696,7 +811,6 @@ document.querySelectorAll(".chip").forEach((chip) => {
 });
 
 btnResetEl.addEventListener("click", resetChat);
-btnTestPrEl.addEventListener("click", triggerTestPromo);
 
 btnClosePromoEl.addEventListener("click", () => {
   promoBannerEl.classList.add("hidden");
