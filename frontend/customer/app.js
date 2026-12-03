@@ -310,15 +310,31 @@ function appendVietQRCard(vietqr, orderSummary = null) {
       : Math.max(1, Math.floor(expectedAmount / 2));
 
   let itemsSummaryHtml = "";
-  if (orderSummary && Array.isArray(orderSummary.items) && orderSummary.items.length > 0) {
-    const itemsText = orderSummary.items
-      .map((item) => `${escapeHtml(item.name || item.id)} x${escapeHtml(item.qty)}`)
-      .join(", ");
-    const discountNote =
-      orderSummary.discount_amount > 0
-        ? `<br><strong>Ưu đãi (${escapeHtml(orderSummary.discount_code)}):</strong> -${formatVND(orderSummary.discount_amount)}`
-        : "";
-    itemsSummaryHtml = `<div class="receipt-items"><strong>Sản phẩm:</strong> ${itemsText}${discountNote}</div>`;
+  let recipientRowHtml = "";
+  if (orderSummary) {
+    const recipientName = orderSummary.recipient_name || orderSummary.customer_name;
+    const recipientText = [recipientName, orderSummary.customer_phone]
+      .filter(Boolean)
+      .map((val) => escapeHtml(val))
+      .join(" · ");
+    if (recipientText) {
+      recipientRowHtml = `
+      <div class="receipt-row">
+        <span class="receipt-label">Người nhận</span>
+        <span class="receipt-value">${recipientText}</span>
+      </div>`;
+    }
+
+    if (Array.isArray(orderSummary.items) && orderSummary.items.length > 0) {
+      const itemsText = orderSummary.items
+        .map((item) => `${escapeHtml(item.name || item.id)} x${escapeHtml(item.qty)}`)
+        .join(", ");
+      const discountNote =
+        orderSummary.discount_amount > 0
+          ? `<br><strong>Ưu đãi (${escapeHtml(orderSummary.discount_code)}):</strong> -${formatVND(orderSummary.discount_amount)}`
+          : "";
+      itemsSummaryHtml = `<div class="receipt-items"><strong>Sản phẩm:</strong> ${itemsText}${discountNote}</div>`;
+    }
   }
 
   const card = document.createElement("article");
@@ -365,6 +381,8 @@ function appendVietQRCard(vietqr, orderSummary = null) {
         <span class="receipt-label">Mã đơn hàng</span>
         <span class="receipt-value">${escapeHtml(vietqr.order_id)}</span>
       </div>
+
+      ${recipientRowHtml}
 
       <div class="receipt-row">
         <span class="receipt-label">Ngân hàng · STK</span>
@@ -508,7 +526,7 @@ function appendCodOrderCard(orderSummary) {
   }
 
   const orderId = String(orderSummary.order_id || "");
-  const recipientText = [orderSummary.customer_name, orderSummary.customer_phone]
+  const recipientText = [orderSummary.recipient_name || orderSummary.customer_name, orderSummary.customer_phone]
     .filter(Boolean)
     .map((val) => escapeHtml(val))
     .join(" · ");

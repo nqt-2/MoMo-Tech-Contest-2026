@@ -9,7 +9,7 @@ import gspread
 from pydantic import BaseModel, ValidationError
 
 from src.config import GEMINI_API_KEY, GEMINI_MODEL
-from src.db.sheets import get_all_products
+from src.db.sheets import find_customer, get_all_products
 from src.routers.orders import (
     cancel_pending_momo_order,
     create_order,
@@ -36,8 +36,10 @@ QUY TẮC BẮT BUỘC (KHÔNG ĐƯỢC VI PHẠM):
 2. Nếu sản phẩm khách hỏi đã HẾT HÀNG (stock_quantity = 0), hãy xin lỗi ngắn gọn và CHỦ ĐỘNG gợi ý 1-2 sản phẩm khác cùng phân loại (category) đang còn hàng.
 3. Nếu khách đặt số lượng lớn hơn tồn kho thực tế, hãy báo rõ số lượng còn lại và hỏi khách có muốn giảm số lượng không.
 4. Trước khi gọi hàm `tao_don_hang`, BẮT BUỘC phải thu thập và xác nhận đủ 5 thông tin từ khách:
-   - Họ tên khách hàng (`customer_name`)
-   - Số điện thoại (`customer_phone`, đúng 10 chữ số bắt đầu bằng số 0). Nếu đầu tin nhắn đã có dòng `[SĐT khách đang dùng trên khung chat: ...]`, hãy dùng sẵn SĐT đó để xác nhận lại với khách thay vì bắt khách gõ lại từ đầu.
+   - Họ tên người nhận (`customer_name`):
+     + Nếu đầu tin nhắn có `Tên đăng ký của SĐT này: <Tên>`, BẮT BUỘC hỏi xác nhận rõ: anh/chị đặt cho **<Tên>** hay đặt hộ người nhận khác? Mặc định truyền `<Tên>` nếu khách xác nhận đặt cho mình (hoặc không nêu tên khác); nếu khách ghi rõ tên người nhận khác thì truyền đúng tên người nhận đó vào `customer_name`.
+     + Nếu đầu tin nhắn chưa có tên đăng ký (khách mới / khách vãng lai), BẮT BUỘC hỏi họ tên người nhận.
+   - Số điện thoại (`customer_phone`, đúng 10 chữ số bắt đầu bằng số 0). Nếu đầu tin nhắn đã có dòng `[SĐT khách đang dùng trên khung chat: ...]`, hãy dùng sẵn SĐT đăng ký đó cho đơn hàng (kể cả khi đặt cho tên người nhận khác) và xác nhận lại với khách thay vì bắt khách gõ lại từ đầu.
    - Tỉnh/Thành phố giao hàng (`delivery_city`, chuẩn hóa ngắn gọn như: TP.HCM, Hà Nội, Đà Nẵng, Cần Thơ, Hải Phòng...)
    - Địa chỉ chi tiết (`delivery_address`)
    - Phương thức thanh toán (`payment_method`: chỉ chọn "MoMo" hoặc "COD")
@@ -130,6 +132,7 @@ def _build_tools(session_id: str):
     ) -> dict[str, Any]:
         """
         Tạo đơn hàng mới sau khi khách đã cung cấp đủ thông tin nhận hàng và thanh toán.
+        `customer_name` là họ tên người nhận trên đơn hàng (mặc định là tên đăng ký của SĐT nếu khách không chỉ định người nhận khác).
         `payment_method` bắt buộc là "MoMo" hoặc "COD".
         `items` là danh sách sản phẩm gồm `product_id` (VD: "P001") và `qty` (số lượng > 0).
         `discount_code` là mã giảm giá đã kiểm tra hợp lệ, để trống nếu không có.
@@ -140,6 +143,7 @@ def _build_tools(session_id: str):
             return {
                 "success": True,
                 "order_id": existing_order["order_id"],
+                "recipient_name": existing_order.get("recipient_name", existing_order["customer_name"]),
                 "subtotal_amount": existing_order["subtotal_amount"],
                 "discount_code": existing_order["discount_code"],
                 "discount_amount": existing_order["discount_amount"],
@@ -203,6 +207,7 @@ def _build_tools(session_id: str):
         return {
             "success": True,
             "order_id": order_summary["order_id"],
+            "recipient_name": order_summary["recipient_name"],
             "subtotal_amount": order_summary["subtotal_amount"],
             "discount_code": order_summary["discount_code"],
             "discount_amount": order_summary["discount_amount"],
@@ -292,8 +297,26 @@ def chat_with_agent(
         chat_session = SESSIONS[session_id]
 
         prompt_text = user_message
-        if customer_phone:
-            prompt_text = f"[SĐT khách đang dùng trên khung chat: {customer_phone}]\n{user_message}"
+        clean_phone = (customer_phone or "").strip()
+        if clean_phone:
+            registered_name = ""
+            try:
+                cust = find_customer(clean_phone)
+                if cust:
+                    registered_name = str(cust.get("customer_name", "")).strip()
+            except (gspread.exceptions.GSpreadException, OSError):
+                registered_name = ""
+
+            if registered_name:
+                prompt_text = (
+                    f"[SĐT khách đang dùng trên khung chat: {clean_phone} | "
+                    f"Tên đăng ký của SĐT này: {registered_name}]\n{user_message}"
+                )
+            else:
+                prompt_text = (
+                    f"[SĐT khách đang dùng trên khung chat: {clean_phone} | "
+                    f"Chưa có tên đăng ký trong hệ thống]\n{user_message}"
+                )
 
         try:
             response = chat_session.send_message(prompt_text)
