@@ -2,6 +2,17 @@
 
 Sản phẩm tham dự **MoMo Tech Contest 2026**: Hệ thống bán hàng và vận hành thương mại điện tử thông minh, kết hợp **Chatbot Bán hàng Agentic AI (B2C)** tích hợp **VietQR MoMo động** với **Mô hình Machine Learning chống bom hàng** và **Dashboard Vận hành thời gian thực (B2B)**.
 
+## Truy cập nhanh — Demo trực tuyến (AWS)
+
+Ban giám khảo có thể trải nghiệm trực tiếp hệ thống đã triển khai trên AWS mà không cần cài đặt:
+
+| Thành phần | Đường dẫn truy cập | Mô tả |
+| :--- | :--- | :--- |
+| **Chatbot Khách hàng (B2C)** | [http://175.41.183.149/customer/](http://175.41.183.149/customer/) | Giao diện trò chuyện đặt hàng, nhận mã PR & thanh toán VietQR động |
+| **Dashboard Chủ shop (B2B)** | [http://175.41.183.149/admin/](http://175.41.183.149/admin/) | Theo dõi KPI, cảnh báo bom hàng (`Red`), đối soát & phát chiến dịch PR |
+| **Swagger API Docs** | [http://175.41.183.149/docs](http://175.41.183.149/docs) | Tài liệu & kiểm thử trực tiếp các endpoint FastAPI |
+| **Health Check** | [http://175.41.183.149/health](http://175.41.183.149/health) | Kiểm tra trạng thái hoạt động của Backend |
+
 ## 1. Kiến trúc hệ thống & Công nghệ
 
 - **Giao diện Khách hàng — B2C (`frontend/customer/`):** HTML, CSS, JavaScript thuần (chạy trực tiếp không cần bước build). Hỗ trợ trò chuyện tư vấn, nhận diện khách quen & người nhận hộ (`recipient_name`), nhận popup khuyến mãi PR real-time (polling 4s), biên lai VietQR động (đếm ngược 5 phút, tự thu hồi khi hết hạn/đổi ý), phiếu xác nhận đơn COD và mô phỏng đối soát thanh toán.
@@ -11,7 +22,7 @@ Sản phẩm tham dự **MoMo Tech Contest 2026**: Hệ thống bán hàng và v
   - `src/services/vietqr.py`: Sinh mã VietQR động qua `img.vietqr.io` tự điền số tiền sau giảm giá và mã đơn hàng.
   - `src/services/risk_model.py`: Mô hình phân loại Scikit-learn (`models/fraud_model.pkl`) dự đoán xác suất bom hàng từ 9 đặc trưng và gắn nhãn `Green` / `Yellow` / `Red`.
   - `src/db/sheets.py`: Kết nối Google Sheets (`Products`, `Orders`, `Customers`) qua `gspread`, tích hợp **In-Memory TTL Cache (5s) + Single-Flight Lock** chống nghẽn Quota 60 reads/phút khi nhiều khách truy cập đồng thời.
-- **Triển khai (Deployment):** AWS EC2 (Backend FastAPI) & AWS S3 Static Website Hosting (Frontend B2C + B2B).
+- **Triển khai (Deployment):** AWS EC2 (Ubuntu + FastAPI chạy qua `systemd` + Nginx Reverse Proxy phục vụ chung Backend & Frontend B2C/B2B).
 
 ## 2. Tính năng nổi bật
 
@@ -38,10 +49,10 @@ pip install -r requirements.txt
 ### Khởi tạo dữ liệu & chạy 3 thành phần
 ```powershell
 # (Tùy chọn) Reset dữ liệu mẫu Google Sheets & sinh tập train ML
-python scripts/seed_data.py
+python scripts/seed_data.py (hoặc python -m scripts.seed_data)
 
 # (Tùy chọn) Huấn luyện lại model ML chống bom hàng
-python scripts/train_model.py
+python scripts/train_model.py (hoặc python -m scripts.train_model)
 
 # Terminal 1 — Backend FastAPI (Port 8000)
 uvicorn src.main:app --reload --port 8000
@@ -53,9 +64,13 @@ python -m http.server 5500 --directory frontend/customer
 python -m http.server 5501 --directory frontend/dashboard
 ```
 
-- **Chatbot Khách hàng (B2C):** `http://127.0.0.1:5500`
-- **Dashboard Chủ shop (B2B):** `http://127.0.0.1:5501`
-- **Swagger API Docs:** `http://127.0.0.1:8000/docs`
+Sau khi chạy 3 terminal trên, truy cập tại máy local:
+
+| Thành phần | Đường dẫn Local |
+| :--- | :--- |
+| **Chatbot Khách hàng (B2C)** | [http://127.0.0.1:5500](http://127.0.0.1:5500) |
+| **Dashboard Chủ shop (B2B)** | [http://127.0.0.1:5501](http://127.0.0.1:5501) |
+| **Swagger API Docs** | [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs) |
 
 ### Chạy bộ kiểm thử tự động & Stress Test đa luồng
 ```powershell
