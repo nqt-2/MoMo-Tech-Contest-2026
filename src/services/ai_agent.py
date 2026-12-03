@@ -10,7 +10,11 @@ from pydantic import BaseModel, ValidationError
 
 from src.config import GEMINI_API_KEY, GEMINI_MODEL
 from src.db.sheets import get_all_products
-from src.routers.orders import create_order
+from src.routers.orders import (
+    cancel_pending_momo_order,
+    create_order,
+    validate_discount_code,
+)
 from src.schemas import ChatResponse, OrderCreate, VietQRData
 from src.services.vietqr import generate_vietqr
 
@@ -18,6 +22,8 @@ from src.services.vietqr import generate_vietqr
 MAX_SESSIONS = 200
 SESSIONS: dict[str, Any] = {}
 SESSION_ARTIFACTS: dict[str, dict[str, Any]] = {}
+SESSION_PHONES: dict[str, str | None] = {}
+ACTIVE_MOMO_ORDERS: dict[str, str] = {}
 SESSION_LOCKS: defaultdict[str, threading.Lock] = defaultdict(threading.Lock)
 
 # --- 2. System Prompt (Định hình nhân vật + Luật chống ảo giác) ---
@@ -35,10 +41,16 @@ QUY TẮC BẮT BUỘC (KHÔNG ĐƯỢC VI PHẠM):
    - Tỉnh/Thành phố giao hàng (`delivery_city`, chuẩn hóa ngắn gọn như: TP.HCM, Hà Nội, Đà Nẵng, Cần Thơ, Hải Phòng...)
    - Địa chỉ chi tiết (`delivery_address`)
    - Phương thức thanh toán (`payment_method`: chỉ chọn "MoMo" hoặc "COD")
-5. Nếu khách dùng mã giảm giá (VD: `MOMO20` giảm 20% cho đơn thanh toán `MoMo`), hãy truyền đúng mã vào tham số `discount_code` của `tao_don_hang`. Tuyệt đối KHÔNG tự tính nhẩm tiền giảm — chỉ báo số tiền thực tế từ kết quả `tao_don_hang` trả về.
-6. Nếu khách chọn thanh toán "MoMo" và hàm `tao_don_hang` trả về thành công, hãy thông báo mã đơn hàng, tổng tiền chính xác từ kết quả hàm, và hướng dẫn khách quét mã VietQR hiển thị ngay bên dưới khung chat để hoàn tất.
-7. Không được đánh giá hay nói với khách về điểm rủi ro (risk_score). Luôn giữ thái độ chuyên nghiệp với mọi khách hàng.
-8. Phạm vi hỗ trợ: Chỉ tư vấn mua sắm, sản phẩm, khuyến mãi và đặt hàng tại MoMo Demo Shop. Nếu khách hỏi nội dung ngoài lề, hãy từ chối khéo và dẫn dắt lại về sản phẩm của shop.
+5. Về khuyến mãi / mã giảm giá:
+   - Mặc định cửa hàng KHÔNG có chương trình giảm giá nào trừ khi quản lý đang mở chiến dịch khuyến mãi. Tuyệt đối KHÔNG tự gợi ý hay tự bịa mã giảm giá.
+   - Nếu khách nói có mã giảm giá nhưng chưa đọc tên mã, BẮT BUỘC yêu cầu khách nhập mã trước.
+   - Khi khách cung cấp mã giảm giá, BẮT BUỘC gọi hàm `kiem_tra_ma_giam_gia` để kiểm tra hiệu lực, mức giảm và điều kiện thanh toán trước khi áp vào `tao_don_hang`. Nếu mã không tồn tại, hết hạn hoặc sai điều kiện thì báo rõ cho khách biết. Tuyệt đối KHÔNG tự tính nhẩm tiền giảm.
+6. Nếu khách chọn thanh toán "MoMo" và hàm `tao_don_hang` trả về thành công, hãy thông báo mã đơn hàng, tổng tiền chính xác từ kết quả hàm, và hướng dẫn khách quét mã VietQR hiển thị ngay bên dưới khung chat (hiệu lực 5 phút).
+7. Hủy / đổi đơn giữa lúc chờ thanh toán:
+   - Nếu khách đang có đơn thanh toán "MoMo" chờ quét QR mà muốn đổi sản phẩm/số lượng trong giỏ, đổi ý không mua nữa, hoặc mã QR hết hạn: BẮT BUỘC gọi hàm `huy_don_hang_cho_thanh_toan` để thu hồi đơn cũ và vô hiệu hóa mã VietQR cũ, sau đó tư vấn lại cho khách (hoặc tạo đơn mới nếu khách đã chốt món mới).
+   - Không tự động hủy đơn COD hoặc đơn đã thanh toán; với các đơn đó hãy hướng dẫn khách liên hệ quản lý shop để được hỗ trợ.
+8. Không được đánh giá hay nói với khách về điểm rủi ro (risk_score). Luôn giữ thái độ chuyên nghiệp với mọi khách hàng.
+9. Phạm vi hỗ trợ: Chỉ tư vấn mua sắm, sản phẩm, khuyến mãi và đặt hàng tại MoMo Demo Shop. Nếu khách hỏi nội dung ngoài lề, hãy từ chối khéo và dẫn dắt lại về sản phẩm của shop.
 """.strip()
 
 
@@ -97,6 +109,16 @@ def _build_tools(session_id: str):
 
         return {"total_found": len(matched), "products": matched}
 
+    def kiem_tra_ma_giam_gia(discount_code: str) -> dict[str, Any]:
+        """
+        Kiểm tra mã giảm giá khách cung cấp có đang hợp lệ, còn thời hạn và điều kiện thanh toán gì không.
+        Bắt buộc gọi hàm này khi khách nhập mã giảm giá trước khi tạo đơn hàng.
+        """
+        return validate_discount_code(
+            code=discount_code,
+            customer_phone=SESSION_PHONES.get(session_id),
+        )
+
     def tao_don_hang(
         customer_phone: str,
         customer_name: str,
@@ -110,7 +132,7 @@ def _build_tools(session_id: str):
         Tạo đơn hàng mới sau khi khách đã cung cấp đủ thông tin nhận hàng và thanh toán.
         `payment_method` bắt buộc là "MoMo" hoặc "COD".
         `items` là danh sách sản phẩm gồm `product_id` (VD: "P001") và `qty` (số lượng > 0).
-        `discount_code` là mã giảm giá khách cung cấp (VD: "MOMO20"), để trống nếu không có.
+        `discount_code` là mã giảm giá đã kiểm tra hợp lệ, để trống nếu không có.
         """
         # Không tạo trùng đơn nếu Gemini gọi hàm tao_don_hang 2 lần trong cùng 1 lượt chat
         existing_order = SESSION_ARTIFACTS.get(session_id, {}).get("order_summary")
@@ -172,11 +194,11 @@ def _build_tools(session_id: str):
                 )
             except ValueError:
                 vietqr_data = None
+            ACTIVE_MOMO_ORDERS[session_id] = order_summary["order_id"]
 
-        SESSION_ARTIFACTS[session_id] = {
-            "order_summary": order_summary,
-            "vietqr": vietqr_data,
-        }
+        artifacts = SESSION_ARTIFACTS.setdefault(session_id, {})
+        artifacts["order_summary"] = order_summary
+        artifacts["vietqr"] = vietqr_data
 
         return {
             "success": True,
@@ -190,7 +212,46 @@ def _build_tools(session_id: str):
             "message": "Đã tạo đơn hàng thành công!",
         }
 
-    return [kiem_tra_ton_kho, tao_don_hang]
+    def huy_don_hang_cho_thanh_toan(order_id: str = "", reason: str = "") -> dict[str, Any]:
+        """
+        Thu hồi đơn hàng thanh toán MoMo đang chờ quét VietQR và hoàn lại tồn kho
+        khi khách muốn đổi sản phẩm trong giỏ, đổi ý không mua nữa hoặc mã QR hết hạn.
+        Có thể truyền `order_id` (VD: "ORD_20261203_001") hoặc để trống để lấy đơn MoMo đang chờ của phiên này.
+        """
+        target_id = order_id.strip() or ACTIVE_MOMO_ORDERS.get(session_id, "")
+        if not target_id:
+            return {
+                "success": False,
+                "error": "Không tìm thấy đơn hàng MoMo nào đang chờ thanh toán trong phiên trò chuyện này.",
+            }
+
+        try:
+            cancel_pending_momo_order(target_id)
+        except HTTPException as exc:
+            return {"success": False, "error": str(exc.detail)}
+
+        if ACTIVE_MOMO_ORDERS.get(session_id) == target_id:
+            ACTIVE_MOMO_ORDERS.pop(session_id, None)
+
+        artifacts = SESSION_ARTIFACTS.setdefault(session_id, {})
+        artifacts["cancelled_order_id"] = target_id
+        if (artifacts.get("order_summary") or {}).get("order_id") == target_id:
+            artifacts["order_summary"] = None
+            artifacts["vietqr"] = None
+
+        return {
+            "success": True,
+            "cancelled_order_id": target_id,
+            "reason": reason,
+            "message": f"Đã thu hồi đơn {target_id}, vô hiệu hóa mã VietQR và hoàn lại kho thành công.",
+        }
+
+    return [
+        kiem_tra_ton_kho,
+        kiem_tra_ma_giam_gia,
+        tao_don_hang,
+        huy_don_hang_cho_thanh_toan,
+    ]
 
 
 def chat_with_agent(
@@ -200,14 +261,21 @@ def chat_with_agent(
 ) -> ChatResponse:
     """Xử lý 1 lượt tin nhắn của khách và trả về câu trả lời kèm VietQR (nếu vừa chốt đơn)."""
     with SESSION_LOCKS[session_id]:
+        SESSION_PHONES[session_id] = customer_phone
         # Reset artifact đầu mỗi lượt chat để mã QR cũ không bị hiện lại ở câu chat sau
-        SESSION_ARTIFACTS[session_id] = {"order_summary": None, "vietqr": None}
+        SESSION_ARTIFACTS[session_id] = {
+            "order_summary": None,
+            "vietqr": None,
+            "cancelled_order_id": None,
+        }
 
         if session_id not in SESSIONS:
             if len(SESSIONS) >= MAX_SESSIONS:
                 oldest_id = next(iter(SESSIONS))
                 SESSIONS.pop(oldest_id, None)
                 SESSION_ARTIFACTS.pop(oldest_id, None)
+                SESSION_PHONES.pop(oldest_id, None)
+                ACTIVE_MOMO_ORDERS.pop(oldest_id, None)
                 SESSION_LOCKS.pop(oldest_id, None)
 
             client = _get_client()
@@ -233,12 +301,19 @@ def chat_with_agent(
         except Exception:
             # Nếu đơn đã lưu vào Sheets mà Gemini lỗi ở bước sinh câu trả lời cuối, vẫn trả biên lai cho khách
             saved_order = SESSION_ARTIFACTS.get(session_id, {}).get("order_summary")
-            if saved_order is None:
+            cancelled_id = SESSION_ARTIFACTS.get(session_id, {}).get("cancelled_order_id")
+            if saved_order is not None:
+                reply_text = (
+                    f"Em đã tạo thành công đơn **{saved_order['order_id']}** "
+                    f"(tổng thanh toán: **{saved_order['total_amount']:,}đ**)."
+                )
+            elif cancelled_id is not None:
+                reply_text = (
+                    f"Em đã thu hồi đơn **{cancelled_id}** và hủy mã VietQR cũ. "
+                    "Anh/chị muốn đổi sang sản phẩm nào để em tư vấn lại ạ?"
+                )
+            else:
                 raise
-            reply_text = (
-                f"Em đã tạo thành công đơn **{saved_order['order_id']}** "
-                f"(tổng thanh toán: **{saved_order['total_amount']:,}đ**)."
-            )
 
         if not reply_text:
             reply_text = "Xin lỗi anh/chị, hệ thống đang bận một chút. Anh/chị nhắn lại giúp em nhé!"
@@ -249,6 +324,7 @@ def chat_with_agent(
             reply=reply_text,
             vietqr=artifacts.get("vietqr"),
             order_summary=artifacts.get("order_summary"),
+            cancelled_order_id=artifacts.get("cancelled_order_id"),
         )
 
 
@@ -256,4 +332,6 @@ def reset_session(session_id: str) -> None:
     """Xóa lịch sử chat của một session để test hoặc demo lại từ đầu."""
     SESSIONS.pop(session_id, None)
     SESSION_ARTIFACTS.pop(session_id, None)
+    SESSION_PHONES.pop(session_id, None)
+    ACTIVE_MOMO_ORDERS.pop(session_id, None)
     SESSION_LOCKS.pop(session_id, None)

@@ -603,6 +603,44 @@ textarea:focus-visible {
   pointer-events: none;
 }
 
+.promo-btn-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.promo-btn-row .btn-primary-gradient {
+  flex: 1;
+  margin-top: 0;
+}
+
+.btn-secondary-danger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--error-red-border);
+  background: var(--error-red-bg);
+  color: var(--error-red);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: filter var(--transition-fast), opacity var(--transition-fast);
+}
+
+.btn-secondary-danger:hover:not(:disabled) {
+  filter: brightness(0.96);
+}
+
+.btn-secondary-danger:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .btn-primary-gradient {
   margin-top: 2px;
   display: inline-flex;

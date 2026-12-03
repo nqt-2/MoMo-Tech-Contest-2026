@@ -1,10 +1,10 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from fastapi import APIRouter, HTTPException
 import gspread
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from src.db.sheets import get_all_orders, get_all_products
-from src.routers.orders import register_promo_discount
+from src.routers.orders import clear_promo_discounts, register_promo_discount
 from src.schemas import ChatRequest, ChatResponse, PromoMessage
 from src.services.ai_agent import (
     chat_with_agent,
@@ -13,8 +13,9 @@ from src.services.ai_agent import (
 
 router = APIRouter(tags=["Chat & Promotions (Dev A)"])
 
-# Lưu thông báo PR/Re-marketing mới nhất
+# Lưu thông báo PR/Re-marketing mới nhất (mặc định không có khuyến mãi)
 LATEST_PROMO: PromoMessage | None = None
+LATEST_PROMO_EXPIRES_AT: datetime | None = None
 
 
 class PromoCreateRequest(BaseModel):
@@ -22,6 +23,7 @@ class PromoCreateRequest(BaseModel):
     content: str
     discount_code: str | None = None
     target_phone: str | None = None
+    duration_minutes: int = Field(default=60, gt=0, le=10080)
 
 
 @router.post("/chat", response_model=ChatResponse)
@@ -57,26 +59,52 @@ def get_mock_state() -> dict:
 
 @router.post("/promotions/broadcast", response_model=PromoMessage)
 def broadcast_promotion(payload: PromoCreateRequest) -> PromoMessage:
-    """Trigger phát tin nhắn PR/Re-marketing (từ Dashboard B2B hoặc nút test)."""
-    global LATEST_PROMO
+    """Trigger phát tin nhắn PR/Re-marketing từ Dashboard B2B kèm thời hạn."""
+    global LATEST_PROMO, LATEST_PROMO_EXPIRES_AT
     now = datetime.now()
+    expires_at = now + timedelta(minutes=payload.duration_minutes)
+    clean_code = payload.discount_code.strip().upper() if payload.discount_code and payload.discount_code.strip() else None
+
     LATEST_PROMO = PromoMessage(
-        promo_id=f"PROMO_{now.strftime('%H%M%S')}",
+        promo_id=f"PROMO_{now.strftime('%H%M%S_%f')}",
         title=payload.title,
         content=payload.content,
-        discount_code=payload.discount_code,
+        discount_code=clean_code,
         target_phone=payload.target_phone,
         created_at=now.strftime("%Y-%m-%d %H:%M:%S"),
+        expires_at=expires_at.strftime("%Y-%m-%d %H:%M:%S"),
     )
-    register_promo_discount(payload.discount_code, payload.content)
+    LATEST_PROMO_EXPIRES_AT = expires_at
+    register_promo_discount(
+        clean_code,
+        payload.content,
+        expires_at=expires_at,
+        target_phone=payload.target_phone,
+    )
     return LATEST_PROMO
 
 
+@router.post("/promotions/clear")
+def clear_promotion() -> dict:
+    """Quản lý chủ động tắt chương trình khuyến mãi và vô hiệu hóa các mã đang mở."""
+    global LATEST_PROMO, LATEST_PROMO_EXPIRES_AT
+    LATEST_PROMO = None
+    LATEST_PROMO_EXPIRES_AT = None
+    clear_promo_discounts()
+    return {"status": "cleared"}
+
+
 @router.get("/promotions/latest", response_model=PromoMessage | None)
-def get_latest_promotion(phone: str | None = None) -> PromoMessage | None:
-    """Giao diện Chatbot B2C gọi định kỳ để kiểm tra và bật popup khuyến mãi mới."""
+def get_latest_promotion(phone: str | None = None, admin: bool = False) -> PromoMessage | None:
+    """Giao diện Chatbot B2C / Dashboard gọi để kiểm tra khuyến mãi đang còn hiệu lực."""
+    global LATEST_PROMO, LATEST_PROMO_EXPIRES_AT
     if LATEST_PROMO is None:
         return None
-    if LATEST_PROMO.target_phone and LATEST_PROMO.target_phone != phone:
+    if LATEST_PROMO_EXPIRES_AT is not None and datetime.now() > LATEST_PROMO_EXPIRES_AT:
+        LATEST_PROMO = None
+        LATEST_PROMO_EXPIRES_AT = None
+        clear_promo_discounts()
+        return None
+    if not admin and LATEST_PROMO.target_phone and LATEST_PROMO.target_phone != phone:
         return None
     return LATEST_PROMO

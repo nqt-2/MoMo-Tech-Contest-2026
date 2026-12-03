@@ -22,13 +22,18 @@ from src.schemas import OrderCreate, PaymentUpdate, StatusUpdate
 from src.services.risk_model import predict_risks
 router = APIRouter(tags=["Orders"])
 
-# shortcut: in-memory promo registry seeded with MOMO20, move to Sheets if running multiple workers
-DISCOUNT_CODES: dict[str, tuple[int, str | None]] = {"MOMO20": (20, "MoMo")}
+# shortcut: in-memory promo registry (mặc định rỗng, chỉ mở khi Quản lý phát PR), move to Sheets/Redis if multi-worker
+DISCOUNT_CODES: dict[str, dict] = {}
 # shortcut: process-level lock serializes Sheets writes, use distributed lock if running multiple workers
 ORDER_LOCK = threading.Lock()
 
 
-def register_promo_discount(code: str | None, content: str) -> None:
+def register_promo_discount(
+    code: str | None,
+    content: str,
+    expires_at: datetime | None = None,
+    target_phone: str | None = None,
+) -> None:
     if not code or not code.strip():
         return
     normalized_code = code.strip().upper()
@@ -41,14 +46,71 @@ def register_promo_discount(code: str | None, content: str) -> None:
 
     if not match:
         if normalized_code in DISCOUNT_CODES:
-            return
-        percent = 0
+            percent = int(DISCOUNT_CODES[normalized_code]["percent"])
+        else:
+            percent = 0
     else:
         percent = min(int(match.group(1)), 99)
 
     is_momo_only = bool(re.search(r"(?:thanh toán|qua|ví)\s*(?:vietqr\s*)?momo|vietqr", lowered))
     required_method = "MoMo" if is_momo_only else None
-    DISCOUNT_CODES[normalized_code] = (percent, required_method)
+    DISCOUNT_CODES[normalized_code] = {
+        "percent": percent,
+        "required_method": required_method,
+        "expires_at": expires_at,
+        "target_phone": target_phone.strip() if target_phone and target_phone.strip() else None,
+    }
+
+
+def clear_promo_discounts() -> None:
+    DISCOUNT_CODES.clear()
+
+
+def validate_discount_code(
+    code: str,
+    payment_method: str | None = None,
+    customer_phone: str | None = None,
+    require_phone_match: bool = False,
+) -> dict:
+    normalized = (code or "").strip().upper()
+    if not normalized or normalized not in DISCOUNT_CODES:
+        return {
+            "valid": False,
+            "error": f"Mã giảm giá '{normalized}' không tồn tại hoặc chương trình khuyến mãi đã kết thúc.",
+        }
+
+    info = DISCOUNT_CODES[normalized]
+    expires_at: datetime | None = info.get("expires_at")
+    if expires_at is not None and datetime.now() > expires_at:
+        DISCOUNT_CODES.pop(normalized, None)
+        return {
+            "valid": False,
+            "error": f"Mã giảm giá '{normalized}' đã hết hạn áp dụng.",
+        }
+
+    target_phone: str | None = info.get("target_phone")
+    clean_phone = (customer_phone or "").strip()
+    if target_phone and (require_phone_match or clean_phone) and clean_phone != target_phone:
+        return {
+            "valid": False,
+            "error": f"Mã giảm giá '{normalized}' chỉ dành riêng cho khách hàng nhận ưu đãi.",
+        }
+
+    required_method: str | None = info.get("required_method")
+    if payment_method and required_method and payment_method != required_method:
+        return {
+            "valid": False,
+            "error": f"Mã giảm giá '{normalized}' chỉ áp dụng khi thanh toán qua {required_method}.",
+        }
+
+    return {
+        "valid": True,
+        "code": normalized,
+        "percent": int(info["percent"]),
+        "required_method": required_method,
+        "target_phone": target_phone,
+        "expires_at": expires_at.strftime("%Y-%m-%d %H:%M:%S") if expires_at else None,
+    }
 
 
 @router.get("/orders")
@@ -104,15 +166,15 @@ def create_order(order: OrderCreate) -> dict:
         discount_code = (order.discount_code or "").strip().upper() or None
         discount_amount = 0
         if discount_code:
-            if discount_code not in DISCOUNT_CODES:
-                raise HTTPException(status_code=400, detail=f"Invalid discount code: {discount_code}")
-            percent, required_method = DISCOUNT_CODES[discount_code]
-            if required_method and order.payment_method != required_method:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Discount code {discount_code} is only valid for {required_method} payment",
-                )
-            discount_amount = round(subtotal_amount * percent / 100)
+            check = validate_discount_code(
+                discount_code,
+                payment_method=order.payment_method,
+                customer_phone=order.customer_phone,
+                require_phone_match=True,
+            )
+            if not check["valid"]:
+                raise HTTPException(status_code=400, detail=check["error"])
+            discount_amount = round(subtotal_amount * check["percent"] / 100)
 
         total_amount = subtotal_amount - discount_amount
         initial_payment_status = "Paid" if total_amount == 0 else "Pending"
@@ -291,3 +353,68 @@ def update_status(order_id: str, status: StatusUpdate) -> dict:
 
         target_order["order_status"] = status.order_status
         return target_order
+
+
+def cancel_pending_momo_order(order_id: str) -> dict:
+    """Thu hồi đơn MoMo đang chờ quét VietQR (hoàn lại tồn kho, không phạt điểm bom hàng)."""
+    clean_id = (order_id or "").strip()
+    if not clean_id:
+        raise HTTPException(status_code=400, detail="Thiếu mã đơn hàng cần thu hồi.")
+
+    with ORDER_LOCK:
+        try:
+            orders = get_all_orders()
+        except (gspread.exceptions.GSpreadException, OSError) as exc:
+            raise HTTPException(status_code=503, detail="Failed to read orders from Google Sheets") from exc
+
+        target_row = None
+        target_order = None
+        for idx, order in enumerate(orders, start=2):
+            if order["order_id"] == clean_id:
+                target_row = order.get("_row_num", idx)
+                target_order = order
+                break
+
+        if target_order is None or target_row is None:
+            raise HTTPException(status_code=404, detail=f"Không tìm thấy đơn hàng: {clean_id}")
+
+        if target_order["payment_method"] != "MoMo":
+            raise HTTPException(
+                status_code=400,
+                detail="Chỉ hỗ trợ tự động thu hồi đơn thanh toán MoMo đang chờ quét QR (không tự hủy đơn COD).",
+            )
+
+        if target_order["order_status"] == "Cancelled":
+            return target_order
+
+        if target_order["order_status"] != "Pending" or target_order["payment_status"] != "Pending":
+            raise HTTPException(
+                status_code=400,
+                detail="Đơn hàng đã được thanh toán hoặc đang xử lý, không thể tự động thu hồi.",
+            )
+
+        try:
+            products = get_all_products()
+            catalog = {p["product_id"]: (p.get("_row_num", idx), p) for idx, p in enumerate(products, start=2)}
+            stock_updates: list[tuple[int, int]] = []
+            for item in target_order["items"]:
+                product_id = item["id"]
+                if product_id in catalog:
+                    row_num, product = catalog[product_id]
+                    new_stock = safe_int(product.get("stock_quantity")) + safe_int(item.get("qty"))
+                    stock_updates.append((row_num, new_stock))
+
+            update_order_status(target_row, "Cancelled")
+            if stock_updates:
+                update_product_stocks(stock_updates)
+        except (gspread.exceptions.GSpreadException, OSError) as exc:
+            raise HTTPException(status_code=503, detail="Failed to cancel order in Google Sheets") from exc
+
+        target_order["order_status"] = "Cancelled"
+        return target_order
+
+
+@router.post("/orders/{order_id}/revoke")
+def revoke_pending_momo_order(order_id: str) -> dict:
+    """API thu hồi đơn MoMo chưa thanh toán khi mã VietQR hết hạn hoặc khách hủy giữa chừng."""
+    return cancel_pending_momo_order(order_id)

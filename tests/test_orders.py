@@ -5,7 +5,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from src.main import app
-from src.services.ai_agent import SESSION_ARTIFACTS, _build_tools
+from src.services.ai_agent import SESSION_ARTIFACTS, SESSION_PHONES, _build_tools
 
 client = TestClient(app)
 
@@ -48,6 +48,34 @@ def format_orders_for_read(saved_orders: list[dict]) -> list[dict]:
 
 
 def test_reject_momo_discount_on_cod() -> None:
+    # Mặc định ban đầu không có khuyến mãi nào, kể cả MOMO20 trên MoMo
+    assert client.get("/promotions/latest").json() is None
+    res_no_promo = client.post(
+        "/orders",
+        json={
+            "customer_phone": "0901111111",
+            "customer_name": "Minh Anh",
+            "delivery_city": "TP.HCM",
+            "delivery_address": "123 Nguyễn Huệ",
+            "payment_method": "MoMo",
+            "items": [{"product_id": "P001", "qty": 1}],
+            "discount_code": "MOMO20",
+        },
+    )
+    assert res_no_promo.status_code == 400
+
+    # Quản lý phát PR kích hoạt mã MOMO20 (mặc định 60 phút)
+    res_broadcast = client.post(
+        "/promotions/broadcast",
+        json={
+            "title": "Flash Sale Tri Ân Khách MoMo",
+            "content": "Giảm 20% cho đơn hàng đặt hôm nay và thanh toán qua VietQR MoMo.",
+            "discount_code": "MOMO20",
+        },
+    )
+    assert res_broadcast.status_code == 200
+    assert res_broadcast.json()["expires_at"] is not None
+
     response = client.post(
         "/orders",
         json={
@@ -64,7 +92,15 @@ def test_reject_momo_discount_on_cod() -> None:
 
 
 def test_ai_create_order_with_vietqr(saved_orders: list[dict]) -> None:
-    _, tao_don_hang = _build_tools("sess_test")
+    _, kiem_tra_ma_giam_gia, tao_don_hang, _ = _build_tools("sess_test")
+    check_bad = kiem_tra_ma_giam_gia("KHONGTONTAI")
+    assert check_bad["valid"] is False
+
+    check_ok = kiem_tra_ma_giam_gia("momo20")
+    assert check_ok["valid"] is True
+    assert check_ok["percent"] == 20
+    assert check_ok["required_method"] == "MoMo"
+
     tool_result: dict = tao_don_hang(
         customer_phone="0901111111",
         customer_name="Minh Anh",
@@ -252,7 +288,7 @@ def test_zero_amount_momo_and_no_duplicate_tool_order() -> None:
         patch("src.routers.orders.append_customer_if_new"),
     ):
         SESSION_ARTIFACTS["sess_bug6"] = {"order_summary": None, "vietqr": None}
-        _, tao_don_hang = _build_tools("sess_bug6")
+        _, _, tao_don_hang, _ = _build_tools("sess_bug6")
 
         first = tao_don_hang(
             customer_phone="0901111111",
@@ -387,6 +423,149 @@ def test_bugs_7_8_9_10() -> None:
     assert feat["is_different_city"] == 0
 
 
+def test_promo_expiry_clear_and_momo_revoke() -> None:
+    from datetime import datetime, timedelta
+    import src.routers.chat as chat_router
+    from src.routers.orders import DISCOUNT_CODES
+
+    # 1. Promo gửi riêng cho SĐT VIP & hết hạn tự động vô hiệu hóa
+    res_vip = client.post(
+        "/promotions/broadcast",
+        json={
+            "title": "Ưu đãi VIP",
+            "content": "Giảm 25% khi thanh toán qua MoMo",
+            "discount_code": "VIP25",
+            "target_phone": "0901111111",
+            "duration_minutes": 30,
+        },
+    )
+    assert res_vip.status_code == 200
+    assert client.get("/promotions/latest?phone=0381234567").json() is None
+    assert client.get("/promotions/latest?phone=0901111111").json()["discount_code"] == "VIP25"
+
+    SESSION_PHONES["sess_other"] = "0381234567"
+    _, check_other, _, _ = _build_tools("sess_other")
+    assert check_other("VIP25")["valid"] is False
+
+    SESSION_PHONES["sess_vip"] = "0901111111"
+    _, check_vip, _, _ = _build_tools("sess_vip")
+    assert check_vip("VIP25")["valid"] is True
+
+    # Giả lập hết hạn -> mã tự động mất hiệu lực
+    past = datetime.now() - timedelta(minutes=1)
+    DISCOUNT_CODES["VIP25"]["expires_at"] = past
+    chat_router.LATEST_PROMO_EXPIRES_AT = past
+    assert check_vip("VIP25")["valid"] is False
+    assert client.get("/promotions/latest?admin=true").json() is None
+
+    # Quản lý bật lại rồi chủ động bấm "Tắt khuyến mãi"
+    client.post(
+        "/promotions/broadcast",
+        json={"title": "Flash Sale", "content": "Giảm 15% toàn shop", "discount_code": "FLASH15"},
+    )
+    assert check_vip("FLASH15")["valid"] is True
+    assert client.post("/promotions/clear").status_code == 200
+    assert check_vip("FLASH15")["valid"] is False
+    assert client.get("/promotions/latest").json() is None
+
+    # 2. Thu hồi đơn MoMo đang chờ quét QR (hoàn kho, không hủy nhầm COD hoặc đơn đã Paid)
+    products_state = [{"product_id": "P001", "product_name": "Áo Thun Basic", "price": 200000, "stock_quantity": 10}]
+    revoke_orders: list[dict] = []
+
+    def update_stock_state(updates: list[tuple[int, int]]) -> None:
+        for _, new_qty in updates:
+            products_state[0]["stock_quantity"] = new_qty
+
+    with (
+        patch("src.routers.orders.get_all_products", side_effect=lambda: [dict(products_state[0])]),
+        patch("src.routers.orders.find_customer", side_effect=find_fake_customer),
+        patch("src.routers.orders.next_order_id", side_effect=lambda d: f"ORD_REV_{len(revoke_orders) + 1:03d}"),
+        patch("src.routers.orders.append_order", side_effect=lambda r: revoke_orders.append(dict(r))),
+        patch("src.routers.orders.update_product_stocks", side_effect=update_stock_state),
+        patch("src.routers.orders.append_customer_if_new"),
+        patch("src.routers.orders.get_all_orders", side_effect=lambda: format_orders_for_read(revoke_orders)),
+        patch(
+            "src.routers.orders.update_order_status",
+            side_effect=lambda row, st: revoke_orders[row - 2].__setitem__("order_status", st),
+        ),
+        patch(
+            "src.routers.orders.update_order_payment",
+            side_effect=lambda row, paid, st: (
+                revoke_orders[row - 2].__setitem__("paid_amount", paid),
+                revoke_orders[row - 2].__setitem__("payment_status", st),
+            ),
+        ),
+    ):
+        SESSION_ARTIFACTS["sess_rev"] = {"order_summary": None, "vietqr": None, "cancelled_order_id": None}
+        _, _, tao_don, huy_don = _build_tools("sess_rev")
+
+        # Tạo đơn MoMo -> tồn kho giảm 10 -> 8
+        created_momo = tao_don(
+            customer_phone="0901111111",
+            customer_name="Minh Anh",
+            delivery_city="TP.HCM",
+            delivery_address="123 Q1",
+            payment_method="MoMo",
+            items=[{"product_id": "P001", "qty": 2}],
+        )
+        momo_id = created_momo["order_id"]
+        assert products_state[0]["stock_quantity"] == 8
+
+        # Khách đổi ý / đổi món -> AI gọi huy_don (không cần truyền mã vẫn nhớ đơn MoMo đang chờ)
+        SESSION_ARTIFACTS["sess_rev"] = {"order_summary": None, "vietqr": None, "cancelled_order_id": None}
+        cancel_res = huy_don(reason="Khách muốn đổi sang mẫu khác")
+        assert cancel_res["success"] is True
+        assert cancel_res["cancelled_order_id"] == momo_id
+        assert SESSION_ARTIFACTS["sess_rev"]["cancelled_order_id"] == momo_id
+        assert revoke_orders[0]["order_status"] == "Cancelled"
+        assert products_state[0]["stock_quantity"] == 10
+
+        # Đơn COD -> từ chối tự động thu hồi
+        SESSION_ARTIFACTS["sess_rev"] = {"order_summary": None, "vietqr": None, "cancelled_order_id": None}
+        created_cod = tao_don(
+            customer_phone="0901111111",
+            customer_name="Minh Anh",
+            delivery_city="TP.HCM",
+            delivery_address="123 Q1",
+            payment_method="COD",
+            items=[{"product_id": "P001", "qty": 1}],
+        )
+        cod_cancel = huy_don(order_id=created_cod["order_id"])
+        assert cod_cancel["success"] is False
+        assert revoke_orders[1]["order_status"] == "Pending"
+        assert products_state[0]["stock_quantity"] == 9
+
+        # Đơn MoMo đã thanh toán Paid -> không cho revoke khi hết giờ đếm ngược
+        SESSION_ARTIFACTS["sess_rev"] = {"order_summary": None, "vietqr": None, "cancelled_order_id": None}
+        paid_momo = tao_don(
+            customer_phone="0901111111",
+            customer_name="Minh Anh",
+            delivery_city="TP.HCM",
+            delivery_address="123 Q1",
+            payment_method="MoMo",
+            items=[{"product_id": "P001", "qty": 1}],
+        )
+        paid_id = paid_momo["order_id"]
+        assert client.patch(f"/orders/{paid_id}/payment", json={"paid_amount": 200000}).status_code == 200
+        assert client.post(f"/orders/{paid_id}/revoke").status_code == 400
+
+        # Đơn MoMo hết hạn 5 phút chưa thanh toán -> POST /orders/{id}/revoke hủy đơn & hoàn kho
+        SESSION_ARTIFACTS["sess_rev"] = {"order_summary": None, "vietqr": None, "cancelled_order_id": None}
+        expired_momo = tao_don(
+            customer_phone="0901111111",
+            customer_name="Minh Anh",
+            delivery_city="TP.HCM",
+            delivery_address="123 Q1",
+            payment_method="MoMo",
+            items=[{"product_id": "P001", "qty": 3}],
+        )
+        assert products_state[0]["stock_quantity"] == 5
+        res_exp = client.post(f"/orders/{expired_momo['order_id']}/revoke")
+        assert res_exp.status_code == 200
+        assert res_exp.json()["order_status"] == "Cancelled"
+        assert products_state[0]["stock_quantity"] == 8
+
+
 def run_checks() -> None:
     saved_orders: list[dict] = []
     payment_updates: list[tuple[int, int, str]] = []
@@ -445,6 +624,7 @@ def run_checks() -> None:
     test_concurrent_orders_no_oversell()
     test_zero_amount_momo_and_no_duplicate_tool_order()
     test_bugs_7_8_9_10()
+    test_promo_expiry_clear_and_momo_revoke()
 
     print("ALL CHECKS PASSED")
 
