@@ -1,3 +1,5 @@
+from collections import defaultdict
+import threading
 from typing import Any
 
 from fastapi import HTTPException
@@ -13,8 +15,10 @@ from src.schemas import ChatResponse, OrderCreate, VietQRData
 from src.services.vietqr import generate_vietqr
 
 # Lưu phiên hội thoại Gemini theo session_id và dữ liệu VietQR/Order sinh ra ở lượt chat hiện tại
+MAX_SESSIONS = 200
 SESSIONS: dict[str, Any] = {}
 SESSION_ARTIFACTS: dict[str, dict[str, Any]] = {}
+SESSION_LOCKS: defaultdict[str, threading.Lock] = defaultdict(threading.Lock)
 
 # --- 2. System Prompt (Định hình nhân vật + Luật chống ảo giác) ---
 SYSTEM_PROMPT = """
@@ -108,6 +112,21 @@ def _build_tools(session_id: str):
         `items` là danh sách sản phẩm gồm `product_id` (VD: "P001") và `qty` (số lượng > 0).
         `discount_code` là mã giảm giá khách cung cấp (VD: "MOMO20"), để trống nếu không có.
         """
+        # Không tạo trùng đơn nếu Gemini gọi hàm tao_don_hang 2 lần trong cùng 1 lượt chat
+        existing_order = SESSION_ARTIFACTS.get(session_id, {}).get("order_summary")
+        if existing_order is not None:
+            return {
+                "success": True,
+                "order_id": existing_order["order_id"],
+                "subtotal_amount": existing_order["subtotal_amount"],
+                "discount_code": existing_order["discount_code"],
+                "discount_amount": existing_order["discount_amount"],
+                "total_amount": existing_order["total_amount"],
+                "payment_method": existing_order["payment_method"],
+                "has_vietqr": SESSION_ARTIFACTS[session_id].get("vietqr") is not None,
+                "message": "Đơn hàng đã được tạo trong lượt này, không tạo trùng.",
+            }
+
         raw_method = payment_method.strip()
         normalized_method = (
             "MoMo"
@@ -145,11 +164,14 @@ def _build_tools(session_id: str):
             return {"success": False, "error": str(exc.detail)}
 
         vietqr_data: VietQRData | None = None
-        if order_req.payment_method == "MoMo":
-            vietqr_data = generate_vietqr(
-                order_id=order_summary["order_id"],
-                amount=order_summary["total_amount"],
-            )
+        if order_req.payment_method == "MoMo" and order_summary["total_amount"] > 0:
+            try:
+                vietqr_data = generate_vietqr(
+                    order_id=order_summary["order_id"],
+                    amount=order_summary["total_amount"],
+                )
+            except ValueError:
+                vietqr_data = None
 
         SESSION_ARTIFACTS[session_id] = {
             "order_summary": order_summary,
@@ -177,43 +199,61 @@ def chat_with_agent(
     customer_phone: str | None = None,
 ) -> ChatResponse:
     """Xử lý 1 lượt tin nhắn của khách và trả về câu trả lời kèm VietQR (nếu vừa chốt đơn)."""
-    # Reset artifact đầu mỗi lượt chat để mã QR cũ không bị hiện lại ở câu chat sau
-    SESSION_ARTIFACTS[session_id] = {"order_summary": None, "vietqr": None}
+    with SESSION_LOCKS[session_id]:
+        # Reset artifact đầu mỗi lượt chat để mã QR cũ không bị hiện lại ở câu chat sau
+        SESSION_ARTIFACTS[session_id] = {"order_summary": None, "vietqr": None}
 
-    if session_id not in SESSIONS:
-        client = _get_client()
-        tools = _build_tools(session_id)
-        SESSIONS[session_id] = client.chats.create(
-            model=GEMINI_MODEL,
-            config=types.GenerateContentConfig(
-                system_instruction=SYSTEM_PROMPT,
-                temperature=0.3,
-                tools=tools,
-            ),
+        if session_id not in SESSIONS:
+            if len(SESSIONS) >= MAX_SESSIONS:
+                oldest_id = next(iter(SESSIONS))
+                SESSIONS.pop(oldest_id, None)
+                SESSION_ARTIFACTS.pop(oldest_id, None)
+                SESSION_LOCKS.pop(oldest_id, None)
+
+            client = _get_client()
+            tools = _build_tools(session_id)
+            SESSIONS[session_id] = client.chats.create(
+                model=GEMINI_MODEL,
+                config=types.GenerateContentConfig(
+                    system_instruction=SYSTEM_PROMPT,
+                    temperature=0.3,
+                    tools=tools,
+                ),
+            )
+
+        chat_session = SESSIONS[session_id]
+
+        prompt_text = user_message
+        if customer_phone:
+            prompt_text = f"[SĐT khách đang dùng trên khung chat: {customer_phone}]\n{user_message}"
+
+        try:
+            response = chat_session.send_message(prompt_text)
+            reply_text = response.text or ""
+        except Exception:
+            # Nếu đơn đã lưu vào Sheets mà Gemini lỗi ở bước sinh câu trả lời cuối, vẫn trả biên lai cho khách
+            saved_order = SESSION_ARTIFACTS.get(session_id, {}).get("order_summary")
+            if saved_order is None:
+                raise
+            reply_text = (
+                f"Em đã tạo thành công đơn **{saved_order['order_id']}** "
+                f"(tổng thanh toán: **{saved_order['total_amount']:,}đ**)."
+            )
+
+        if not reply_text:
+            reply_text = "Xin lỗi anh/chị, hệ thống đang bận một chút. Anh/chị nhắn lại giúp em nhé!"
+
+        artifacts = SESSION_ARTIFACTS.get(session_id, {})
+        return ChatResponse(
+            session_id=session_id,
+            reply=reply_text,
+            vietqr=artifacts.get("vietqr"),
+            order_summary=artifacts.get("order_summary"),
         )
-
-    chat_session = SESSIONS[session_id]
-
-    prompt_text = user_message
-    if customer_phone:
-        prompt_text = f"[SĐT khách đang dùng trên khung chat: {customer_phone}]\n{user_message}"
-
-    response = chat_session.send_message(prompt_text)
-    reply_text = (
-        response.text
-        or "Xin lỗi anh/chị, hệ thống đang bận một chút. Anh/chị nhắn lại giúp em nhé!"
-    )
-
-    artifacts = SESSION_ARTIFACTS.get(session_id, {})
-    return ChatResponse(
-        session_id=session_id,
-        reply=reply_text,
-        vietqr=artifacts.get("vietqr"),
-        order_summary=artifacts.get("order_summary"),
-    )
 
 
 def reset_session(session_id: str) -> None:
     """Xóa lịch sử chat của một session để test hoặc demo lại từ đầu."""
     SESSIONS.pop(session_id, None)
     SESSION_ARTIFACTS.pop(session_id, None)
+    SESSION_LOCKS.pop(session_id, None)

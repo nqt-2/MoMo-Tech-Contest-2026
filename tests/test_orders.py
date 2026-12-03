@@ -1,4 +1,6 @@
+from concurrent.futures import ThreadPoolExecutor
 import json
+import time
 from unittest.mock import patch
 from fastapi.testclient import TestClient
 
@@ -193,6 +195,89 @@ def test_dashboard_summary_and_status(stock_updates: list[list[tuple[int, int]]]
     assert res_after["kpis"]["paid_revenue"] == 352000 + 198000
 
 
+def test_concurrent_orders_no_oversell() -> None:
+    # Bug 5: 2 khách bấm đặt cùng lúc món chỉ còn tồn kho = 1 -> chỉ 1 đơn được phép thành công
+    limited_products = [{"product_id": "P001", "product_name": "Áo Giới Hạn", "price": 220000, "stock_quantity": 1}]
+    concurrent_orders: list[dict] = []
+
+    def slow_next_id(date_str: str) -> str:
+        time.sleep(0.04)
+        return f"ORD_{date_str}_{len(concurrent_orders) + 1:03d}"
+
+    def append_concurrent(row: dict) -> None:
+        concurrent_orders.append(dict(row))
+
+    def update_limited_stock(updates: list[tuple[int, int]]) -> None:
+        for _, new_stock in updates:
+            limited_products[0]["stock_quantity"] = new_stock
+
+    payload = {
+        "customer_phone": "0901111111",
+        "customer_name": "Minh Anh",
+        "delivery_city": "TP.HCM",
+        "delivery_address": "123 Nguyễn Huệ",
+        "payment_method": "COD",
+        "items": [{"product_id": "P001", "qty": 1}],
+    }
+
+    with (
+        patch("src.routers.orders.get_all_products", side_effect=lambda: [dict(limited_products[0])]),
+        patch("src.routers.orders.find_customer", side_effect=find_fake_customer),
+        patch("src.routers.orders.next_order_id", side_effect=slow_next_id),
+        patch("src.routers.orders.append_order", side_effect=append_concurrent),
+        patch("src.routers.orders.update_product_stocks", side_effect=update_limited_stock),
+        patch("src.routers.orders.append_customer_if_new"),
+    ):
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(client.post, "/orders", json=payload)
+            f2 = pool.submit(client.post, "/orders", json=payload)
+            statuses = sorted([f1.result().status_code, f2.result().status_code])
+
+    assert statuses == [201, 400]
+    assert len(concurrent_orders) == 1
+    assert limited_products[0]["stock_quantity"] == 0
+
+
+def test_zero_amount_momo_and_no_duplicate_tool_order() -> None:
+    # Bug 6: Đơn MoMo 0đ không văng lỗi VietQR & gọi tao_don_hang 2 lần trong 1 lượt không tạo trùng đơn
+    free_products = [{"product_id": "P001", "product_name": "Quà Tặng 0đ", "price": 0, "stock_quantity": 5}]
+    tool_orders: list[dict] = []
+
+    with (
+        patch("src.routers.orders.get_all_products", return_value=free_products),
+        patch("src.routers.orders.find_customer", side_effect=find_fake_customer),
+        patch("src.routers.orders.next_order_id", side_effect=lambda d: f"ORD_{d}_{len(tool_orders) + 1:03d}"),
+        patch("src.routers.orders.append_order", side_effect=lambda r: tool_orders.append(dict(r))),
+        patch("src.routers.orders.update_product_stocks"),
+        patch("src.routers.orders.append_customer_if_new"),
+    ):
+        SESSION_ARTIFACTS["sess_bug6"] = {"order_summary": None, "vietqr": None}
+        _, tao_don_hang = _build_tools("sess_bug6")
+
+        first = tao_don_hang(
+            customer_phone="0901111111",
+            customer_name="Minh Anh",
+            delivery_city="TP.HCM",
+            delivery_address="123 Nguyễn Huệ",
+            payment_method="MoMo",
+            items=[{"product_id": "P001", "qty": 1}],
+        )
+        second = tao_don_hang(
+            customer_phone="0901111111",
+            customer_name="Minh Anh",
+            delivery_city="TP.HCM",
+            delivery_address="123 Nguyễn Huệ",
+            payment_method="MoMo",
+            items=[{"product_id": "P001", "qty": 1}],
+        )
+
+    assert first["success"] is True
+    assert first["has_vietqr"] is False
+    assert SESSION_ARTIFACTS["sess_bug6"]["order_summary"]["payment_status"] == "Paid"
+    assert second["order_id"] == first["order_id"]
+    assert len(tool_orders) == 1
+
+
 def run_checks() -> None:
     saved_orders: list[dict] = []
     payment_updates: list[tuple[int, int, str]] = []
@@ -247,6 +332,9 @@ def run_checks() -> None:
         test_broadcast_promo_registers_discount()
         test_ml_risk_scoring(saved_orders)
         test_dashboard_summary_and_status(stock_updates)
+
+    test_concurrent_orders_no_oversell()
+    test_zero_amount_momo_and_no_duplicate_tool_order()
 
     print("ALL CHECKS PASSED")
 
